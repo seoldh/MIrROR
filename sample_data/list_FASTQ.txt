@@ -1,4 +1,4 @@
-NAME	Group
-BC01.fastq	groupA
-BC02.fastq	groupA
-BC03.fastq	groupB
+NAME	GROUP1	GROUP2
+BC01.fastq	groupA	class1
+BC02.fastq	groupB	class2
+BC03.fastq	groupB	class1

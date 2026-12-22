@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MIrROR report</title>
+<style>
+:root {
+  --ink: #191919; --mute: #5f5f5f; --line: #e7e7e7; --soft: #f5f6f8; --edge: #b9c6d8; --band: #10233f;
+  --c0: #257de0; --c1: #f47230; --c2: #00b894; --c3: #f2a600;
+  --c4: #ee7fac; --c5: #008a17; --c6: #6a4ce2; --c7: #ec4647; --rest: #bdbdbd;
+}
+* { box-sizing: border-box; min-width: 0; }
+body {
+  margin: 0; background: #fff; color: var(--ink);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+a { color: #1b64be; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--c0); outline-offset: 2px; }
+.in { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+
+header { background: var(--band); color: #fff; padding: 30px 0 34px; }
+header p { margin: 0; color: #c9d6ea; }
+header b { color: #fff; }
+h1 { font-size: clamp(28px, 4vw, 42px); line-height: 1.12; letter-spacing: -.015em; margin: 12px 0; overflow-wrap: anywhere; }
+h2 { font-size: 24px; line-height: 1.2; letter-spacing: -.01em; margin: 0 0 6px; }
+section { padding: 40px 0 8px; }
+section > p { margin: 0 0 18px; color: var(--mute); max-width: 92ch; text-wrap: pretty; }
+section > p.hint { margin-top: -6px; font-size: 15px; }
+footer { padding: 26px 0 44px; color: var(--mute); font-size: 14px; }
+
+#bar { position: sticky; top: 0; z-index: 5; background: #fff; border-bottom: 1px solid var(--line); }
+#bar .in { display: flex; flex-wrap: wrap; gap: 8px 26px; padding-top: 10px; padding-bottom: 10px; }
+.choice { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; color: var(--mute); }
+.choice > span { flex: none; }
+.choice div { display: inline-flex; flex-wrap: wrap; background: var(--soft); border-radius: 8px; padding: 3px; }
+.choice button { border: 0; background: none; border-radius: 6px; padding: 5px 12px; color: var(--ink); }
+.choice button[aria-pressed=true] { background: #fff; box-shadow: 0 1px 3px rgba(16, 35, 63, .22); font-weight: 600; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0 0 14px; }
+.plain {
+  border: 1px solid var(--edge); background: #fff; border-radius: 8px; padding: 7px 14px; font-size: 15px; color: #174a8c;
+}
+.plain:hover { background: #eef4fc; }
+input[type=search] {
+  font: inherit; padding: 7px 12px; border: 1px solid var(--edge); border-radius: 8px; width: 230px; max-width: 100%;
+}
+
+#warnings ul {
+  list-style: none; margin: 10px 0 0; padding: 14px 18px; max-height: 260px; overflow: auto;
+  border: 1px solid #f0c36a; background: #fff8e8; border-radius: 10px;
+}
+#warnings li + li { margin-top: 8px; }
+
+/* Long lists scroll in their own box, so that the page stays short with many samples. */
+.bars, .table, #histograms { max-height: 760px; overflow: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 15px; margin: 0 0 12px; padding: 0; list-style: none; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 7px; vertical-align: -1px; }
+.legend i + span.taxon, td .taxon { font-style: italic; }
+.bars {
+  display: grid; grid-template-columns: fit-content(220px) minmax(0, 1fr) max-content; gap: 10px 14px; align-items: center;
+  font-size: 15px; padding: 2px; margin: 0 -2px 20px;
+}
+.bars > span { overflow-wrap: anywhere; line-height: 1.25; }
+.bars .total { color: var(--mute); font-variant-numeric: tabular-nums; text-align: right; }
+.track { display: flex; gap: 2px; height: 24px; }
+.track span { font-size: 13px; line-height: 24px; text-indent: 7px; white-space: nowrap; overflow: hidden; }
+.track span:last-child { border-radius: 0 4px 4px 0; }
+.track span:hover, .track span:focus { outline: 2px solid var(--ink); outline-offset: 0; }
+
+.table { margin-bottom: 16px; }
+table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 15px; }
+th, td {
+  padding: 8px 9px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums;
+  background: #fff; border-bottom: 1px solid var(--line);
+}
+th {
+  position: sticky; top: 0; z-index: 1; vertical-align: bottom; white-space: normal; line-height: 1.25;
+  font-weight: 600; color: var(--mute); border-bottom-color: #bdbdbd;
+}
+th:first-child, td:first-child { position: sticky; left: 0; text-align: left; padding-left: 0; }
+th:first-child { z-index: 2; }
+td small { display: block; color: var(--mute); font-size: 13px; line-height: 1.3; }
+.detail { color: var(--mute); font-weight: 400; }
+.option { white-space: nowrap; }
+
+#histograms { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px 28px; margin-bottom: 16px; }
+figure { margin: 0; }
+figcaption { font-size: 15px; margin-bottom: 4px; overflow-wrap: anywhere; }
+figcaption span { display: block; color: var(--mute); }
+svg { display: block; width: 100%; height: 190px; }
+svg text { font-size: 13px; fill: var(--mute); }
+
+dl { display: grid; grid-template-columns: fit-content(55%) minmax(0, 1fr); gap: 10px 30px; margin: 14px 0 0; font-size: 15px; }
+dd { margin: 0; color: var(--mute); }
+#files dt { max-height: 11em; overflow: auto; font: 14px/1.6 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+#files dt div { white-space: pre-wrap; }
+#command {
+  display: block; margin-top: 12px; padding: 12px 16px; background: var(--soft); border-radius: 8px;
+  font: 14px/1.6 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere;
+}
+#command span { display: inline-block; white-space: pre-wrap; max-width: 100%; }
+#parameters dd { color: var(--ink); }
+#citation ul { margin: 0; padding-left: 20px; }
+#citation li { max-width: 92ch; margin-bottom: 10px; font-size: 15px; }
+#citation b { display: block; }
+
+#tip {
+  position: fixed; z-index: 9; display: none; pointer-events: none;
+  max-width: 300px; padding: 8px 12px; font-size: 14px; line-height: 1.4;
+  background: #fff; border: 1px solid #cfd6e0; border-radius: 8px; box-shadow: 0 6px 22px rgba(16, 35, 63, .18);
+}
+#tip b { display: block; font-size: 16px; }
+@media (max-width: 640px) {
+  .in { padding: 0 16px; }
+  #bar { position: static; }
+  dl { grid-template-columns: 1fr; gap: 2px; }
+  dd { margin-bottom: 10px; }
+}
+@media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  #bar, #rank, #tip, button, input { display: none !important; }
+  .bars, .table, #histograms, #warnings ul, #files dt { max-height: none; overflow: visible; }
+  h2, h2 + p, .legend { break-after: avoid; }
+  p, figure, tr, dt, dd, li, .bars { break-inside: avoid; }
+  #histograms { grid-template-columns: 1fr 1fr; }
+}
+</style>
+</head>
+<body>
+<header><div class="in">
+  <p><b id="version"></b> · <span id="date"></span></p>
+  <h1 id="title"></h1>
+  <p id="summary"></p>
+</div></header>
+<div id="bar"><div class="in">
+  <div class="choice" id="by"><span>View by</span><div></div></div>
+  <div class="choice" id="unit"><span>Show</span><div></div></div>
+</div></div>
+<main class="in">
+  <noscript><p><b>Open this file in a web browser with JavaScript to see the charts and tables.</b></p></noscript>
+  <section id="warnings">
+    <h2>Check before you use the results</h2>
+    <ul></ul>
+  </section>
+  <section id="outcomes">
+    <h2>What happened to the input reads</h2>
+    <p>Every input read has exactly one outcome. Only assigned reads are counted in the taxa below.</p>
+    <ul class="legend"></ul>
+    <div class="bars"></div>
+    <p class="hint"></p>
+    <div class="table"><table></table></div>
+    <div class="row"><button type="button" class="plain" id="save-statistics"></button></div>
+  </section>
+  <section id="lengths">
+    <h2>Read length</h2>
+    <p>Share of the reads by length (bp). 16S-ITS-23S rRNA operon reads are usually longer than 3,500 bp.
+      <span id="limit-note">Reads left of the dashed line rarely pass the thresholds.</span></p>
+    <ul class="legend"></ul>
+    <div id="histograms"></div>
+    <p class="hint"></p>
+    <div class="row"><button type="button" class="plain" id="save-lengths">Download read lengths (TSV)</button></div>
+  </section>
+  <section id="taxa">
+    <h2>Taxa</h2>
+    <p>Only assigned reads are counted. The most abundant taxa of the chosen rank have their own color.</p>
+    <div class="row"><div class="choice" id="rank"><span>Rank</span><div></div></div></div>
+    <ul class="legend"></ul>
+    <div class="bars"></div>
+    <div class="row">
+      <input type="search" id="query" placeholder="Find a taxon" aria-label="Find a taxon">
+      <button type="button" class="plain" id="save-rank">Download the full table (TSV)</button>
+      <button type="button" class="plain" id="save-species">Download all species with lineage (TSV)</button>
+    </div>
+    <div class="table"><table></table></div>
+    <div class="row"><button type="button" class="plain" id="more"></button></div>
+  </section>
+  <section id="files">
+    <h2>Files in the result folder</h2>
+    <p>This run wrote these files to its result folder.</p>
+    <dl></dl>
+  </section>
+  <section id="parameters">
+    <h2>Command, parameters and versions</h2>
+    <code id="command"></code>
+    <dl></dl>
+  </section>
+  <section id="citation">
+    <h2>Citation</h2>
+    <p>If you use MIrROR in your research, please cite both papers.</p>
+    <ul></ul>
+  </section>
+</main>
+<footer><div class="in">
+  Created with <a href="https://github.com/seoldh/MIrROR">MIrROR</a>.
+  This page contains all of its data and works without an internet connection.
+</div></footer>
+<div id="tip"></div>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+(() => {
+'use strict';
+
+const D = JSON.parse(document.getElementById('data').textContent);
+
+// Read outcomes: name in the columns of read_statistics.tsv, label, color.
+const OUTCOMES = [
+  ['assigned', 'Assigned', '--c0'],
+  ['qc_failed', 'QC failed', '--c1'],
+  ['suspected_chimeric', 'Suspected chimeric', '--c2'],
+  ['qc_pass_unassigned', 'No taxonomy', '--c3'],
+  ['unmapped', 'Unmapped', '--rest'],
+];
+const QC_REASONS = [
+  ['qc_failed_m_only', 'too few matches', '(-m)'],
+  ['qc_failed_b_only', 'alignment too short', '(-b)'],
+  ['qc_failed_both', 'fails both', '(-m, -b)'],
+];
+const TOP_TAXA = 8;
+const FIRST_ROWS = 15;
+const WHITE_TEXT = ['--c0', '--c5', '--c6'];  // dark text is easier to read on the other colors
+
+const state = {by: -1, unit: 'percent', rank: D.ranks.length - 1, query: '', all: false};
+
+const $ = selector => document.querySelector(selector);
+const sum = values => values.reduce((a, b) => a + b, 0);
+const number = n => n.toLocaleString('en-US');
+const percent = (n, total, digits = 1) => total > 0 ? (100 * n / total).toFixed(digits) + '%' : 'NA';
+const capitalize = text => text[0].toUpperCase() + text.slice(1);
+
+// Text from the data is always added as text, never as markup.
+function el(tag, attributes, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+
+function saveTable(name, rows) {
+  const text = rows.map(row => row.join('\t') + '\n').join('');
+  const url = URL.createObjectURL(new Blob([text], {type: 'text/tab-separated-values'}));
+  const link = el('a', {href: url, download: name});
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+function addTip(node, strong, text) {
+  const tip = $('#tip');
+  const show = (x, y) => {
+    tip.replaceChildren(el('b', {}, strong), text);
+    tip.style.display = 'block';
+    tip.style.left = Math.min(x + 14, innerWidth - tip.offsetWidth - 8) + 'px';
+    tip.style.top = Math.max(8, y - tip.offsetHeight - 12) + 'px';
+  };
+  const hide = () => { tip.style.display = 'none'; };
+  node.addEventListener('mousemove', event => show(event.clientX, event.clientY));
+  node.addEventListener('focus', () => { const box = node.getBoundingClientRect(); show(box.left, box.top); });
+  node.addEventListener('mouseleave', hide);
+  node.addEventListener('blur', hide);
+}
+
+function addChoices(id, key, items, redraw = draw) {
+  const box = $(`#${id} div`);
+  for (const [value, label] of items) {
+    const button = el('button', {type: 'button', 'aria-pressed': state[key] === value}, label);
+    button.onclick = () => {
+      state[key] = value;
+      for (const other of box.children) other.setAttribute('aria-pressed', other === button);
+      redraw();
+    };
+    box.append(button);
+  }
+}
+
+// ---------- Samples and groups ----------
+
+const toRecords = ([columns, ...rows]) => rows.map(row => Object.fromEntries(columns.map((name, i) => [name, row[i]])));
+const sampleStatistics = toRecords(D.sampleTable);
+const groupStatistics = D.groups.length ? toRecords(D.groupTable) : [];
+
+// The charts and tables have one entry per unit: a sample, or all samples of one group.
+function getUnits() {
+  if (state.by < 0) return D.samples.map((name, i) => ({name, members: [i], statistics: sampleStatistics[i]}));
+  const [column, values] = D.groups[state.by];
+  return groupStatistics.filter(row => row.group === column).map(row => ({
+    name: row.value,
+    members: values.flatMap((value, i) => value === row.value ? [i] : []),
+    statistics: row,
+  }));
+}
+
+function drawLegend(section, items) {
+  $(`${section} .legend`).replaceChildren(...items.map(([label, color, isTaxon]) =>
+    el('li', {}, el('i', {style: `background: var(${color})`}), el('span', isTaxon ? {class: 'taxon'} : {}, label))));
+}
+
+// Draw one stacked bar for each {name, total, label, parts: [{name, reads, color}]}.
+function drawBars(section, bars) {
+  const box = $(`${section} .bars`);
+  const longest = Math.max(...bars.map(bar => bar.total));
+  box.replaceChildren();
+  for (const bar of bars) {
+    const width = state.unit === 'reads' ? 100 * bar.total / longest : 100;
+    const track = el('div', {class: 'track', style: `width: ${width}%`});
+    for (const part of bar.parts.filter(part => part.reads)) {
+      const share = percent(part.reads, bar.total);
+      const node = el('span', {
+        tabindex: 0,
+        'aria-label': `${bar.name}, ${part.name}: ${number(part.reads)} reads (${share})`,
+        style: `flex: ${part.reads} 1 0; background: var(${part.color}); `
+          + `color: ${WHITE_TEXT.includes(part.color) ? '#fff' : 'var(--ink)'}`,
+      }, state.unit === 'reads' ? number(part.reads) : percent(part.reads, bar.total, 0));
+      addTip(node, `${number(part.reads)} reads (${share})`, `${part.name}, ${bar.name}`);
+      track.append(node);
+    }
+    box.append(el('span', {}, bar.name), track, el('span', {class: 'total'}, bar.label));
+  }
+  // Remove the labels that do not fit into their part of the bar.
+  const tooLong = [...box.querySelectorAll('.track span')].filter(node => node.scrollWidth > node.clientWidth);
+  for (const node of tooLong) node.textContent = '';
+}
+
+// ---------- Read outcomes ----------
+
+function drawOutcomes(units) {
+  const reads = (unit, name) => unit.statistics[`${name}_reads`];
+  const used = OUTCOMES.filter(([name]) => units.some(unit => +reads(unit, name)));
+  drawLegend('#outcomes', used.map(([, label, color]) => [label, color]));
+
+  const isCounted = unit => reads(unit, 'total') !== 'NA';
+  drawBars('#outcomes', units.map(unit => {
+    const total = +reads(unit, isCounted(unit) ? 'total' : 'mapped');
+    return {
+      name: unit.name, total, label: `${number(total)} ${isCounted(unit) ? 'reads' : 'mapped reads'}`,
+      parts: used.map(([name, label, color]) => ({name: label, reads: +reads(unit, name) || 0, color})),
+    };
+  }));
+  $('#outcomes .hint').textContent = units.every(isCounted) ? ''
+    : 'The input reads of some samples are unknown (NA), for example because PAF input has no unmapped reads. '
+      + 'Their bars show the mapped reads only.';
+
+  const columns = OUTCOMES.filter(([name]) => name !== 'qc_pass_unassigned' || used.some(outcome => outcome[0] === name))
+    .flatMap(([name, label]) => [[name, {}, label], ...(name === 'qc_failed' ? QC_REASONS.map(
+      ([reason, text, options]) => [reason, {class: 'detail'}, `${text} `, el('span', {class: 'option'}, options)]) : [])]);
+  const show = value => value === 'NA' ? 'NA' : number(+value);
+  const header = [state.by < 0 ? 'Sample' : D.groups[state.by][0], 'Input reads', 'Shortest (bp)', 'Median (bp)'];
+  $('#outcomes table').replaceChildren(
+    el('thead', {}, el('tr', {}, ...header.map(text => el('th', {}, text)),
+      ...columns.map(([, style, ...label]) => el('th', style, ...label)))),
+    el('tbody', {}, ...units.map(unit => el('tr', {},
+      el('td', {}, unit.name),
+      ...['total_reads', 'min_read_length', 'median_read_length'].map(name => el('td', {}, show(unit.statistics[name]))),
+      ...columns.map(([name, style]) => {
+        const cell = el('td', style, show(reads(unit, name)));
+        if (isCounted(unit)) cell.append(el('small', {}, percent(+reads(unit, name), +reads(unit, 'total'))));
+        return cell;
+      })))));
+  $('#save-statistics').textContent = `Download ${state.by < 0 ? 'read_statistics.tsv' : 'read_statistics_by_group.tsv'}`;
+}
+
+// ---------- Read lengths ----------
+
+let showsLimit = false;  // the dashed line is only drawn if the plots start at shorter reads
+if (D.lengths) {
+  const {start, binSize, hasLonger, samples} = D.lengths;
+  D.lengths.end = start + (samples.find(Boolean).all.length - (hasLonger ? 1 : 0)) * binSize;
+  showsLimit = start < D.shortLimit && D.shortLimit < D.lengths.end;
+}
+
+function drawLengths(units) {
+  const samples = D.lengths.samples, isKnown = unit => unit.members.every(i => samples[i]);
+  const known = units.filter(isKnown), unknown = units.filter(unit => !isKnown(unit));
+  drawLegend('#lengths', known.length ? [['Assigned', '--c0'], ['Not assigned', '--rest']] : []);
+  $('#lengths .hint').textContent = unknown.length
+    ? `Not shown, because the read lengths are unknown: ${unknown.map(unit => unit.name).join(', ')}.` : '';
+
+  const plots = known.map(unit => {
+    const addUp = key => samples[unit.members[0]][key].map((_, bin) => sum(unit.members.map(i => samples[i][key][bin])));
+    const all = addUp('all'), assigned = addUp('assigned'), total = sum(all);
+    return {name: unit.name, all, assigned, total, share: reads => total ? reads / total : 0,
+            short: sum(unit.members.map(i => samples[i].short))};
+  });
+  const top = Math.max(.01, ...plots.map(plot => plot.share(Math.max(...plot.all))));  // all plots have the same scale
+  const box = $('#histograms');
+  box.replaceChildren(...plots.map(plot => {
+    const short = `${number(plot.short)} reads (${percent(plot.short, plot.total)}) shorter than ${number(D.shortLimit)} bp`;
+    return el('figure', {}, el('figcaption', {}, el('b', {}, plot.name), el('span', {}, short)));
+  }));
+  plots.forEach((plot, i) => box.children[i].append(drawHistogram(plot, top, box.children[i].clientWidth)));
+}
+
+function drawHistogram({name, all, assigned, share}, top, width) {
+  const height = 190, left = 40, right = 6, upper = 16, lower = 24;
+  const {start, end, binSize, hasLonger} = D.lengths;
+  const binWidth = (width - left - right) / all.length;
+  const x = length => left + (length - start) / binSize * binWidth;
+  const y = value => upper + (height - upper - lower) * (1 - value / top);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', `Read lengths of ${name}`);
+  const add = (tag, attributes, text = '') => {
+    const node = document.createElementNS(svg.namespaceURI, tag);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    node.textContent = text;
+    svg.append(node);
+    return node;
+  };
+
+  const step = [.01, .02, .05, .1, .2].find(value => top / value <= 5) || .25;
+  for (let value = 0; value <= top; value += step) {
+    add('line', {x1: left, x2: width, y1: y(value), y2: y(value), stroke: value ? '#e7e7e7' : '#bdbdbd'});
+    add('text', {x: left - 7, y: y(value) + 4, 'text-anchor': 'end'}, Math.round(100 * value) + '%');
+  }
+  all.forEach((reads, bin) => {
+    const from = start + bin * binSize;
+    const low = y(0), middle = y(share(assigned[bin])), high = y(share(reads));
+    const bar = {x: x(from), width: Math.max(1, binWidth - 1)};
+    if (assigned[bin]) add('rect', {...bar, y: middle, height: low - middle, fill: 'var(--c0)'});
+    if (reads > assigned[bin]) add('rect', {...bar, y: high, height: middle - high, fill: 'var(--rest)'});
+    addTip(add('rect', {x: x(from), y: upper, width: binWidth, height: height - upper - lower, fill: 'transparent'}),
+      `${number(reads)} reads`,
+      `${number(from)} ${from === end ? 'bp or longer' : `to ${number(from + binSize - 1)} bp`}: `
+      + `${number(assigned[bin])} assigned, ${number(reads - assigned[bin])} not assigned`);
+  });
+  const tick = [100, 200, 500, 1000, 2000, 5000, 10000].find(value => value / binSize * binWidth >= 50) || 50000;
+  for (let length = Math.ceil(start / tick) * tick; length <= end; length += tick) {
+    if (x(length) < width - 70) add('text', {x: x(length), y: height - 6, 'text-anchor': 'middle'}, number(length));
+  }
+  add('text', {x: width, y: height - 6, 'text-anchor': 'end'}, number(end) + (hasLonger ? '+' : ''));
+  if (showsLimit) {
+    const limit = x(D.shortLimit);
+    add('line', {x1: limit, x2: limit, y1: upper, y2: height - lower, stroke: '#5f5f5f', 'stroke-width': 1.5,
+                 'stroke-dasharray': '6 4', 'pointer-events': 'none'});
+    add('text', {x: limit, y: 11, 'text-anchor': 'middle'}, `${number(D.shortLimit)} bp`);
+  }
+  return svg;
+}
+
+// ---------- Taxa ----------
+
+const lineages = D.taxa.map(([lineage]) => lineage.split(';'));
+// GTDB writes its suffixes with an underscore, e.g. Prevotella copri_A. The other underscores were spaces.
+const readable = name => name.replace(/^[a-z]__/, '').replace(/_(?![A-Z]+(_|$))/g, ' ');
+const searchable = text => text.trim().toLowerCase().replace(/_/g, ' ');
+
+// Add up the reads of each taxon of the chosen rank, most abundant taxon first.
+function getTaxa(units) {
+  const taxa = new Map();
+  D.taxa.forEach(([, ...counts], i) => {
+    const lineage = lineages[i].slice(0, state.rank + 1), key = lineage.join(';');
+    const name = readable(lineage[lineage.length - 1]) || `(no ${D.ranks[state.rank]} name)`;
+    if (!taxa.has(key)) taxa.set(key, {lineage: key, name, reads: units.map(() => 0)});
+    const taxon = taxa.get(key);
+    units.forEach((unit, k) => { taxon.reads[k] += sum(unit.members.map(member => counts[member])); });
+  });
+  return [...taxa.values()].map(taxon => ({...taxon, total: sum(taxon.reads)}))
+    .sort((a, b) => b.total - a.total || (a.name < b.name ? -1 : 1));
+}
+
+function drawTaxa(units) {
+  const taxa = getTaxa(units), top = taxa.slice(0, TOP_TAXA);
+  const totals = units.map((_, k) => sum(taxa.map(taxon => taxon.reads[k])));
+  const isItalic = state.rank >= D.ranks.length - 2;  // genus and species
+  drawLegend('#taxa', [...top.map((taxon, i) => [taxon.name, `--c${i}`, isItalic]),
+    ...(taxa.length > TOP_TAXA ? [[`Other (${number(taxa.length - TOP_TAXA)})`, '--rest']] : [])]);
+  drawBars('#taxa', units.map((unit, k) => ({
+    name: unit.name, total: totals[k], label: `${number(totals[k])} reads`,
+    parts: [...top.map((taxon, i) => ({name: taxon.name, reads: taxon.reads[k], color: `--c${i}`})),
+      {name: 'Other', reads: totals[k] - sum(top.map(taxon => taxon.reads[k])), color: '--rest'}],
+  })));
+
+  const found = taxa.filter(taxon => searchable(taxon.name).includes(searchable(state.query)));
+  const shown = state.all ? found : found.slice(0, FIRST_ROWS);
+  const withAll = units.length > 1;
+  const cell = (reads, total) => el('td', {}, state.unit === 'reads' ? number(reads) : percent(reads, total, 2));
+  const header = [capitalize(D.ranks[state.rank]), ...units.map(unit => unit.name), ...(withAll ? ['All'] : [])];
+  $('#taxa table').replaceChildren(
+    el('thead', {}, el('tr', {}, ...header.map(text => el('th', {}, text)))),
+    el('tbody', {}, ...shown.map(taxon => el('tr', {},
+      el('td', {}, el('span', isItalic ? {class: 'taxon'} : {}, taxon.name)),
+      ...taxon.reads.map((reads, k) => cell(reads, totals[k])),
+      ...(withAll ? [cell(taxon.total, sum(totals))] : [])))));
+  $('#more').hidden = found.length <= FIRST_ROWS;
+  $('#more').textContent = state.all ? `Show the first ${FIRST_ROWS}` : `Show all ${number(found.length)}`;
+}
+
+// ---------- Page ----------
+
+function draw() {
+  const units = getUnits();
+  drawOutcomes(units);
+  if (D.lengths) drawLengths(units);
+  if (D.taxa.length) drawTaxa(units);
+}
+
+document.title = D.title;
+$('#title').textContent = D.title;
+$('#version').textContent = D.version;
+$('#date').textContent = D.date;
+const inputReads = sum(sampleStatistics.map(row => +row.total_reads));  // NaN if one of them is NA
+$('#summary').textContent = [
+  `${number(D.samples.length)} sample${D.samples.length > 1 ? 's' : ''}`,
+  ...(isNaN(inputReads) ? [] : [`${number(inputReads)} input reads`]),
+  `${number(sum(sampleStatistics.map(row => +row.assigned_reads)))} reads assigned to ${number(D.taxa.length)} species`,
+].join(' · ');
+
+$('#warnings ul').append(...D.warnings.map(text => el('li', {}, text)));
+$('#files dl').append(...D.files.flatMap(([description, paths]) => [
+  el('dt', {}, ...paths.map(path => el('div', {}, path))),
+  el('dd', {}, description),
+]));
+$('#command').append(...D.command.flatMap(word => [el('span', {}, word), ' ']));  // lines break only between words
+$('#parameters dl').append(...D.parameters.flatMap(([name, value]) => [el('dt', {}, name), el('dd', {}, value)]));
+$('#citation ul').append(...D.citations.map(([name, text, url]) =>
+  el('li', {}, el('b', {}, name), `${text} `, el('a', {href: url}, url))));
+
+if (!D.warnings.length) $('#warnings').remove();
+if (!D.groups.length) $('#by').remove();
+else addChoices('by', 'by', [[-1, 'Sample'], ...D.groups.map(([name], i) => [i, name])]);
+addChoices('unit', 'unit', [['percent', 'Percent'], ['reads', 'Reads']]);
+addChoices('rank', 'rank', D.ranks.map((name, i) => [i, capitalize(name)]), () => drawTaxa(getUnits()));
+if (!showsLimit) $('#limit-note').remove();
+if (!D.lengths) $('#lengths').remove();
+if (!D.taxa.length) $('#taxa').replaceChildren(el('h2', {}, 'Taxa'), el('p', {}, 'No reads were assigned to a taxon.'));
+
+$('#save-statistics').onclick = () => {
+  if (state.by < 0) saveTable('read_statistics.tsv', D.sampleTable);
+  else saveTable('read_statistics_by_group.tsv', D.groupTable);
+};
+if (D.lengths) $('#save-lengths').onclick = () => {
+  const {start, end, binSize, samples} = D.lengths;
+  const rows = samples.flatMap((sample, i) => !sample ? [] : sample.all.map((reads, bin) => {
+    const from = start + bin * binSize;
+    return [D.samples[i], from, from === end ? 'max' : from + binSize - 1, sample.assigned[bin], reads - sample.assigned[bin]];
+  }));
+  saveTable('read_lengths.tsv', [['sample', 'length_from', 'length_to', 'assigned_reads', 'other_reads'], ...rows]);
+};
+if (D.taxa.length) {
+  $('#save-rank').onclick = () => {
+    const units = getUnits(), taxa = getTaxa(units), totals = units.map((_, k) => sum(taxa.map(taxon => taxon.reads[k])));
+    const value = (reads, total) => state.unit === 'reads' ? reads : total ? (100 * reads / total).toFixed(4) : 'NA';
+    saveTable(`abundance_${D.ranks[state.rank]}_${state.unit}.tsv`, [['#Name', ...units.map(unit => unit.name)],
+      ...taxa.map(taxon => [taxon.lineage, ...taxon.reads.map((reads, k) => value(reads, totals[k]))])]);
+  };
+  $('#save-species').onclick = () => saveTable('abundance_species_lineage.tsv', [['#Name', ...D.samples], ...D.taxa]);
+  $('#query').oninput = event => { state.query = event.target.value; state.all = false; drawTaxa(getUnits()); };
+  $('#more').onclick = () => { state.all = !state.all; drawTaxa(getUnits()); };
+}
+let drawnWidth = innerWidth, timer;
+addEventListener('resize', () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => { if (innerWidth !== drawnWidth) { drawnWidth = innerWidth; draw(); } }, 120);
+});
+draw();
+})();
+</script>
+</body>
+</html>

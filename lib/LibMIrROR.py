@@ -1,50 +1,56 @@
 #!/usr/bin/env python3
 
-import sys, re, os, datetime, platform, glob, math, time, subprocess
+import sys, os, re, codecs, csv, datetime, glob, io, shlex, time, subprocess
+from shutil import which
+from tempfile import TemporaryDirectory
 
-MYVERSION = 'MIrROR v1.1'
-BUILDDATE = '2026-05-10'
+from lib.download import DOWNLOADS, download_hint
+from lib.read_statistics import (ASSIGNED, QC_FAILED, SAVEABLE, SUSPECTED_CHIMERIC, UNMAPPED,
+                                 ReadStatistics, classify_paf, scan_input, write_read_statistics)
+from lib.report import length_histograms, read_table, write_report
+
+MYVERSION = 'MIrROR v1.2'
+BUILDDATE = '2026-12-22'
 MYBUILT = "Built on %s" % (datetime.datetime.strptime(BUILDDATE,'%Y-%m-%d').strftime('%b %d %Y'))
 DB_RELEASE = '' #e.g. 'r01', 'r02' - derived from MIrROR_DB_rXX.tsv filename
-OSSYSTEM = platform.system()
 options = ''
 args = ''
 mycommand = ''
 fplog = None
-skipmapping = False
 
-fastaextlist = ['.fasta','.fasta.gz','.fa','.fa.gz']
-fastqextlist = ['.fastq','.fastq.gz','.fq','.fq.gz']
-pafextlist = ['.paf']
+INPUT_FORMATS = {'FASTQ': ('.fastq', '.fastq.gz', '.fq', '.fq.gz'),
+                 'FASTA': ('.fasta', '.fasta.gz', '.fa', '.fa.gz'),
+                 'PAF': ('.paf',)}
+RANKS = {'d': 'domain', 'k': 'kingdom', 'p': 'phylum', 'c': 'class', 'o': 'order', 'f': 'family', 'g': 'genus',
+         's': 'species'}
 ProcessStep = {1:'InputQC',2:'ReadMapping',3:'Classification',4:'FeatureTable',5:'Visualization'}
 
 filepersample = {}
 sampleorder = []
 grouporder = []
+mapping_command = [] #minimap2, its options and the index
+ranks = [] #taxonomic ranks of the database
+accession_taxa = {} #accession: names at these ranks
+report_data = {'warnings': [], 'lengths': {}} #collected during the run for the HTML report
 
 #############
-def GETDIR(currentloc,outputfolder):
-    temp = outputfolder.strip().split("/")
-    for v in temp:
-        if( v == '.' or v == '' ):
-            pass
-        elif( v == '..' ):
-            currentloc = os.path.dirname(currentloc)
-        else:
-            currentloc = "%s/%s" %(currentloc,v)
+def WriteLog(msgtype,msg,onlystring=False,in_report=True):
+    if( msgtype == "Warning" and in_report ):
+        report_data['warnings'].append(msg)
 
-    return currentloc
-
-#############
-def WriteLog(msgtype,msg,onlystring=False):
     currenttime = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     writestr = "[%s] %s : %s" % (currenttime,msgtype,msg) 
     if(onlystring):
         writestr = "%s" % (msg)
 
-    print(writestr)
+    print(writestr, flush=True)
     if( fplog is not None ):
         fplog.write("%s\n" % (writestr))
+
+#############
+def duration(start):
+    """Return the time since start as hours:minutes:seconds."""
+    return datetime.timedelta(seconds=round(time.time() - start))
 
 #############
 def MakeFolder(curstep, makefolder=True):
@@ -64,27 +70,31 @@ def MakeLogfile():
     return fplogfile
 
 #############
-def GET_INPUTFORMAT(fname,dir='.'):
-    if(fname.startswith("/") or fname.startswith("..") or fname.startswith(".")):
-        dir = ''
-    else:
-        dir = "%s/" % (dir)
+def find_input(path):
+    """Return the format and the files of a sample: one file, or the reads in a folder such as barcode01 of MinKNOW."""
+    in_folder = os.path.isdir(path)
+    names = sorted(os.listdir(path)) if in_folder else [os.path.basename(path)]
+    for input_format, extensions in INPUT_FORMATS.items():
+        names_found = [name for name in names if name.lower().endswith(extensions) and not name.startswith('.')]
+        if names_found and not (in_folder and input_format == 'PAF'):
+            files = [os.path.join(path, name) for name in names_found] if in_folder else [path]
+            return input_format, [file for file in files if os.path.isfile(file)]
+    return 'NONE', []
 
-    stat = 'File Not Exist : %s%s' % (dir,fname)
-    if( os.path.isfile("%s%s" % (dir,fname)) ):
-        stat = '%s%s' % ((dir,fname))
-    basename = os.path.basename(fname).lower() 
-    if( basename.endswith(tuple(fastaextlist)) ):
-        return 'FASTA', stat
-
-    elif( basename.endswith(tuple(fastqextlist)) ):
-        return 'FASTQ', stat
-
-    elif( basename.endswith(tuple(pafextlist)) ):
-        return 'PAF', stat
-
-    else:
-        return 'NONE', stat
+#############
+def describe_input(path, files):
+    if files:
+        return f"{path} ({len(files)} file{'s' if len(files) > 1 else ''})" if os.path.isdir(path) else path
+    if os.path.isdir(path):
+        subfolders = [entry.path for entry in os.scandir(path) if entry.is_dir()]
+        hint = f". To use each of its subfolders as a sample, give {path}/*" if any(
+            find_input(subfolder)[1] for subfolder in subfolders) else ""
+        return f"No FASTQ or FASTA files in this folder : {path}{hint}"
+    if path.lower().endswith((".txt", ".tsv", ".csv", ".xls", ".xlsx")) and os.path.exists(path):
+        return f'Not readable as a sample list. In Excel, save it as "CSV UTF-8" or "Unicode Text" : {path}'
+    if os.path.exists(path):
+        return f"Not a FASTA, FASTQ or PAF file : {path}"
+    return f"File Not Exist : {path}"
 
 #############
 def _release_num():
@@ -94,32 +104,34 @@ def _release_num():
         return 0
 
 #############
-def get_taxonomy_categories():
-    if _release_num() >= 2:
-        return ['d', 'p', 'c', 'o', 'f', 'g', 's']
-    else:
-        return ['p', 'c', 'o', 'f', 'g', 's']
+def read_taxonomy(path):
+    """Return the ranks of the taxonomy table and the lineage of each accession.
+
+    The ranks are the names of the columns after Accession and Operon, such as Phylum or gtdb_taxonomy_p.
+    """
+    first, levels, lineages = 1, [], {}
+    with open(path, encoding="utf-8") as table:
+        for line in table:
+            fields = line.rstrip("\r\n").replace(" ", "_").split("\t")
+            if fields[0].lstrip("#").lower() == "accession":
+                first = 2 if fields[1:2] and fields[1].lower() == "operon" else 1
+                levels = [RANKS.get(name.split("_")[-1].lower(), name.lower()) for name in fields[first:]]
+            elif levels and not line.startswith("#") and len(fields) == first + len(levels):
+                lineages[fields[0].encode("utf-8")] = tuple(fields[first:])
+    return levels, lineages
 
 #############
-def get_lineage_levels():
-    if _release_num() >= 2:
-        return ['domain', 'phylum', 'class', 'order', 'family', 'genus', 'species']
-    else:
-        return ['phylum', 'class', 'order', 'family', 'genus', 'species']
-
-#############
-def db_path(ext):
-    new_name = "%s/MIrROR_%s%s"    % (options.databasefolder, DB_RELEASE, ext)
-    old_name = "%s/MIrROR_DB_%s%s" % (options.databasefolder, DB_RELEASE, ext)
-    if os.path.isfile(new_name):
-        return new_name
-    return old_name
+def find_indexes():
+    """Return the minimap2 indexes of the release, such as MIrROR_r02.mmi or MIrROR_r02_27F-2241R.mmi."""
+    folder = glob.escape(options.databasefolder)
+    return [path for name in ("MIrROR_%s.mmi", "MIrROR_%s_*.mmi", "MIrROR_DB_%s.mmi")
+            for path in sorted(glob.glob(os.path.join(folder, name % DB_RELEASE)))]
 
 #############
 def ConfirmInput_main():
+    global ranks, accession_taxa
     rv = True
     inputformatstr = ''
-    groupexist = 'No'
     
     DB_BUILD_DATES = {'r02': 'Jan 01 2025'}
     
@@ -128,6 +140,7 @@ def ConfirmInput_main():
     
     if len(tsvlist) == 0:
         databasestr = "Could not find MIrROR_DB_rXX.tsv or MIrROR_rXX.tsv in: %s" % options.databasefolder
+        databasestr += "\n%28s %s" % ("", download_hint(options.databasefolder))
         rv = False
     else:
         global DB_RELEASE
@@ -136,10 +149,6 @@ def ConfirmInput_main():
         release_label = "release %02d" % _release_num()
 
         database_tsv = tsvlist[0]
-        database_mmi = "%s/MIrROR_%s.mmi" % (options.databasefolder, DB_RELEASE)
-
-        if not os.path.isfile(database_mmi):
-            database_mmi = db_path(".mmi")
 
         if DB_RELEASE in DB_BUILD_DATES:
             built_str = DB_BUILD_DATES[DB_RELEASE]
@@ -153,35 +162,39 @@ def ConfirmInput_main():
             except (ValueError, IndexError):
                 built_str = "unknown"
 
-        if os.path.isfile(database_mmi):
-            databasestr = "%s" % database_mmi
-            databasestr += "\n%28s %s" % ("", database_tsv)
-        else:
-            databasestr = "(no .mmi found — mapping will be skipped or use existing PAF)"
-            databasestr += "\n%28s %s" % ("", database_tsv)
+        databasestr = ("\n%28s " % "").join(find_indexes() + [database_tsv])
+        if not find_indexes():
+            databasestr = "(no .mmi found — mapping will be skipped or use existing PAF)\n%28s %s" % ("", database_tsv)
 
-        databasestr += "\n%28s Database %s (built %s)" % ("", release_label, built_str)
+        report_data['database'] = "%s (built %s)" % (release_label, built_str)
+        databasestr += "\n%28s Database %s" % ("", report_data['database'])
+
+        ranks, accession_taxa = read_taxonomy(database_tsv)
+        if not accession_taxa:
+            databasestr += "\n%28s No taxonomy found. The table needs a first line with the column names " % ""
+            databasestr += "Accession, Operon, Domain, ..., Species"
+            rv = False
 
     Readinput()
-
-    if len(grouporder) > 0:
-        groupexist = 'Yes'
+    if not sampleorder:
+        inputformatstr = "No samples found in: %s" % " ".join(args)
+        rv = False
 
     for sample, infolist in filepersample.items():
         for info in infolist:
-            entry = "[%s] %s" % (info['format'], info['exist'])
+            entry = "[%s] %s" % (info['format'], describe_input(info['path'], info['files']))
             if inputformatstr == '':
                 inputformatstr += entry
             else:
                 inputformatstr += "\n%28s %s" % ("", entry)
-            if 'File Not Exist' in info['exist']:
+            if not info['files']:
                 rv = False
 
     WriteLog("LOG", "%s"  % (MYVERSION), True)
-    WriteLog("LOG", "%-26s : %s" % ("Command", " ".join(mycommand)), True)
+    WriteLog("LOG", "%-26s : %s" % ("Command", " ".join(map(shlex.quote, mycommand))), True)
     WriteLog("LOG", "%-26s : %s" % ("DataBase", databasestr), True)
     WriteLog("LOG", "%-26s : %s" % ("Input Format", inputformatstr), True)
-    WriteLog("LOG", "%-26s : %s" % ("Group information", groupexist), True)
+    WriteLog("LOG", "%-26s : %s" % ("Group information", ", ".join(grouporder) or "No"), True)
     WriteLog("LOG", "%-26s : Number of residue matches - %d bp, Alignment block length - %d bp" % (
              "Read filtering threshold", options.residuemaches, options.blocklength), True)
     WriteLog("LOG", "\n", True)
@@ -189,217 +202,279 @@ def ConfirmInput_main():
     return rv
 
 #############
+def add_sample(name, path, group):
+    input_format, files = find_input(path)
+    filepersample.setdefault(name, []).append({
+        'path': path,
+        'files': files,
+        'group': group,
+        'format': input_format,
+        'paf': path if input_format == 'PAF' else '',
+    })
+    sampleorder.append(name)
+
+#############
+def read_rows(path):
+    """Return the rows of a sample list, separated by tabs, commas (.csv) or spaces and saved as UTF-8 or UTF-16."""
+    with open(path, "rb") as fp:
+        utf16 = fp.read(2) in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) # "Unicode Text" of Excel
+    rows, separator = [], None
+    with open(path, encoding="utf-16" if utf16 else "utf-8-sig") as fp:
+        for line in fp:
+            if path.lower().endswith(".csv"):
+                separator = separator or max(",;\t", key=line.count) # Excel writes semicolons in some countries
+            else:
+                separator = "\t" if "\t" in line else None
+            fields = next(csv.reader([line], delimiter=separator), []) if separator else line.split()
+            fields = [field.strip() for field in fields]
+            while fields and not fields[-1]: # empty cells at the end of a row
+                fields.pop()
+            if fields:
+                rows.append(fields)
+    return rows
+
+#############
+def read_sample_list(path):
+    global grouporder
+
+    folder = os.path.dirname(path)
+    rows = read_rows(path)
+
+    if rows and (not rows[0][0] or find_input(os.path.join(folder, rows[0][0]))[0] == 'NONE'):
+        grouporder = rows.pop(0)[1:]
+    else: # the list starts with a sample instead of the column names
+        grouporder = ["Group%d" % i for i in range(1, max(map(len, rows), default=0))]
+        if grouporder:
+            WriteLog("Warning", "The sample list has no line with column names. Its groups are called %s"
+                     % ", ".join(grouporder))
+
+    for name, *group in rows:
+        name = name.rstrip("/") or "(row without a file name)"
+        add_sample(name, os.path.abspath(os.path.join(folder, name)), group)
+
+#############
 def Readinput():
-    global filepersample, sampleorder, grouporder
-
-    for argsfile in args:
-        basename = os.path.basename(argsfile)
-        fullname = argsfile
-        if( not fullname.startswith("/")):
-            fullname = GETDIR(os.getcwd(),argsfile)
-        if( basename.lower().endswith(tuple(fastaextlist+fastqextlist+pafextlist)) ):
-            filepersample.setdefault(basename,[])
-            format, exist = GET_INPUTFORMAT(fullname,dir='.')
-            paf = ''
-            if(format == 'PAF'):
-                paf = fullname
-                
-            temp = {}
-            temp.setdefault('loc',fullname)
-            temp.setdefault('group',[])
-            temp.setdefault('format',format)
-            temp.setdefault('paf',paf)
-            temp.setdefault('exist',exist)
-            filepersample[basename].append(temp)
-
-            sampleorder.append(basename)
-
-        else:
-            fullname = argsfile
-            if( not fullname.startswith("/")):
-                fullname = GETDIR(os.getcwd(),argsfile)
-
-            dir = os.path.dirname(fullname)
-
-            fp=open(fullname,"r")
-            fileco = 0
-            head = fp.readline()
-            grouporder = head.strip().split()[1:]
-            for line in fp:
-                sample = line.strip().split()
-                filepersample.setdefault(sample[0],[])
-                format, exist = GET_INPUTFORMAT(sample[0],dir)
-                paf = ''
-                if(format == 'PAF'):
-                    paf = "%s/%s"%(dir,sample[0])
-                temp = {}
-                temp.setdefault('loc',"%s/%s"%(dir,sample[0]))
-                temp.setdefault('group',sample[1:])
-                temp.setdefault('format',format)
-                temp.setdefault('paf',paf)
-                temp.setdefault('exist',exist)
-                filepersample[sample[0]].append(temp)
-                fileco += 1
-                sampleorder.append(sample[0])
-            fp.close()
+    for path in map(os.path.abspath, args):
+        if os.path.isfile(path) and find_input(path)[0] == 'NONE':
+            try:
+                read_sample_list(path)
+                continue
+            except (UnicodeError, csv.Error): # e.g. a BAM file
+                pass
+        add_sample(os.path.basename(path), path, [])
 
     sampleorder.sort()
-    return
 
 ###################
-def step1_Rawdata():
+def check_samples():
+    """Return whether every sample has its own name in the results."""
     rv = True
-    savedfile = 0
-    
+    output_names = set()
+
     for sample, filelist in filepersample.items():
-        savedfile += 1
         if( len(filelist) > 1 ):
             WriteLog("Error", "Sample file duplicated in input: %s" %(sample))
             rv = False
-        else:
-            for fileinfo in filelist:
-                if( not os.path.isfile(fileinfo['loc']) ):
-                    WriteLog("Error", "File not found: %s" % (fileinfo['loc']))
-                    rv = False
-
-    label = "sample" if savedfile == 1 else "samples"
-    WriteLog("INFO", "%d %s to process" % (savedfile, label))
+        basename = os.path.basename(sample)
+        if basename in output_names:
+            WriteLog("Error", f"Sample filename must be unique in the output: {sample}")
+            rv = False
+        output_names.add(basename)
 
     return rv
 
 ###################
+def minimap2_error(returncode, messages):
+    """Return the reason why minimap2 failed: its last error message or how it was stopped."""
+    errors = [line.strip() for line in messages.splitlines()
+              if line.strip() and not line.startswith(("[M::", "[WARNING]"))]
+    if errors:
+        return errors[-1]
+    if returncode < 0:
+        return "it was stopped by signal %d, probably because the computer ran out of memory" % -returncode
+    return "exit code %d" % returncode
+
+###################
+def check_mapping():
+    """Return whether the reads can be mapped: with one index, minimap2 and options that minimap2 accepts."""
+    if not DB_RELEASE or not any(info[0]['format'] in ('FASTQ', 'FASTA') for info in filepersample.values()):
+        return True
+
+    indexes = find_indexes()
+    if not indexes:
+        WriteLog("Error", "Database index (.mmi) not found in: %s" % options.databasefolder)
+        if any(name.startswith(DB_RELEASE) for name in DOWNLOADS):
+            WriteLog("Error", download_hint(options.databasefolder, DB_RELEASE))
+    elif len(indexes) > 1:
+        WriteLog("Error", "There are several indexes of %s. Use a separate directory for each of them: %s" % (
+                 DB_RELEASE, ", ".join(indexes)))
+
+    minimap2 = which("minimap2")
+    if minimap2 is None:
+        WriteLog("Error", "'minimap2' not found in $PATH. "
+                 "Install with: mamba install -c conda-forge -c bioconda minimap2")
+    if minimap2 is None or len(indexes) != 1:
+        return False
+
+    mapping_command[:] = [minimap2, "--secondary=no", "-x", options.preset,
+                          "-K", options.minibatch, "-t", str(options.threads), "-c"]
+    trial = subprocess.run(mapping_command + [os.devnull, os.devnull], capture_output=True, text=True)
+    if trial.returncode != 0:
+        WriteLog("Error", "Minimap2 does not accept the options: %s" % minimap2_error(trial.returncode, trial.stderr))
+        return False
+
+    mapping_command.append(indexes[0])
+    report_data['index'] = os.path.basename(indexes[0])
+    version = subprocess.run([minimap2, "--version"], capture_output=True, text=True)
+    report_data['minimap2'] = version.stdout.strip() or "unknown version"
+    return True
+
+###################
+def step1_Rawdata():
+    label = "sample" if len(filepersample) == 1 else "samples"
+    WriteLog("INFO", "%d %s to process" % (len(filepersample), label))
+    return True
+
+###################
 def step2_Mapping(exemapping):
     outfolder = "%s/%s"%(options.outputfolder, ProcessStep[2])
-
-    ref = db_path(".mmi")
-    if( not os.path.isfile(ref)):
-        WriteLog("Error","Database index not found: %s" %(ref))
-        return False
-    
-    try:
-        result = subprocess.run(["which", "minimap2"], capture_output=True, text=True, check=True)
-        if not result.stdout.strip():
-            raise FileNotFoundError
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        WriteLog("Error", "'minimap2' not found in $PATH. "
-                 "Install with: conda install -c bioconda minimap2")
-        return False
 
     mapping_list = []
     idx = 0
     for sample, sampleinfo in filepersample.items():
         if sampleinfo[0]['format'] in ['FASTQ', 'FASTA']:
             idx += 1
-            WriteLog("INFO", "%d / %d Mapping..." % (idx, exemapping))
+            WriteLog("INFO", f"{idx} / {exemapping} Mapping {sample}...")
+            start = time.time()
 
             mapping_path = "%s/%s_minimap.paf" % (outfolder, os.path.basename(sample))
             log_mapping_path = "%s.log" % mapping_path
 
-            cmd = ["minimap2", "--secondary=no", "-x", options.preset,
-                   "-K", options.minibatch, "-t", str(options.threads), "-c",
-                   ref, sampleinfo[0]['loc'], "-o", mapping_path]
-
             with open(log_mapping_path, "w") as log_fp:
-                ret = subprocess.run(cmd, stderr=log_fp)
+                ret = subprocess.run([*mapping_command, *sampleinfo[0]['files'], "-o", mapping_path], stderr=log_fp)
 
             if ret.returncode == 0:
+                WriteLog("INFO", f"{sample}: mapped in {duration(start)}")
                 mapping_list.append(mapping_path)
                 sampleinfo[0]['paf'] = mapping_path
             else:
-                WriteLog("Error", "Minimap2 failed for sample: %s" % sample)
+                with open(log_mapping_path, encoding="utf-8", errors="replace") as log_fp:
+                    reason = minimap2_error(ret.returncode, log_fp.read())
+                WriteLog("Error", "Minimap2 failed for sample %s: %s. Its log: %s" % (sample, reason, log_mapping_path))
 
     return idx == len(mapping_list)
 
 ###################
-def step3_Annotaion(skipmapping='False'):
-    outfolder = "%s/%s/"%(options.outputfolder, ProcessStep[3])
+def step3_Annotation():
+    outfolder = os.path.join(options.outputfolder, ProcessStep[3])
+    statistics = {}
+    # Reads this short rarely pass the thresholds, whatever they map to.
+    short_limit = min(3000, options.blocklength)
+    species_example = ''
+    for idx, sample in enumerate(sampleorder, start=1):
+        info = filepersample[sample][0]
+        WriteLog("INFO", f"{idx} / {len(sampleorder)} Annotation...")
+        try:
+            lineages, outcomes, results, skipped = classify_paf(
+                info['paf'], accession_taxa, options.residuemaches, options.blocklength,
+            )
+        except OSError as error:
+            WriteLog("Error", f"Could not process {sample}: {error}")
+            return False
+        if skipped['malformed']:
+            WriteLog("Warning", f"{sample}: skipped {skipped['malformed']:,} malformed PAF rows")
+        if skipped['repeated']:
+            WriteLog("Warning", f"{sample}: {skipped['repeated']:,} read IDs were seen again later in the "
+                     "alignments. Each occurrence was counted as a separate read")
 
-    Annofile = db_path(".tsv")
-    accession_taxa={}
-    
-    with open(Annofile, "r") as infile:
-        for full_lineage in infile:
-            line = full_lineage.strip()
-            if not line or line.startswith("#"):
-                continue
-            taxa = line.split("\t")
-            if taxa[0].lower() in ("accession", "#accession"):
-                continue
-            if len(taxa) >= 8:
-                accession_taxa[taxa[0]] = tuple(taxa[2:])
+        classification_path = os.path.join(outfolder, os.path.basename(sample) + ".txt")
+        with open(classification_path, "w", encoding="utf-8") as outfile:
+            for lineage, count in lineages.most_common():
+                outfile.write("\t".join(lineage) + f"\t{count}\n")
 
-    classification_list = []
-    idx = 0
-    for sample, sampleinfo in filepersample.items():
-        idx += 1
-        WriteLog("INFO", "%d / %d Annotation..." % (idx, len(filepersample)))
+        lengths = None
+        if info['format'] == 'PAF':
+            if outcomes[SUSPECTED_CHIMERIC] or options.save_reads:
+                WriteLog("Warning", f"{sample}: no reads were saved, because PAF input has no sequences")
+        else:
+            save_paths = {outcome: saved_reads_path(sample, outcome, info['format'])
+                          for outcome in (SUSPECTED_CHIMERIC, *options.save_reads)}
+            try:
+                lengths, assigned_lengths = scan_input(info['files'], info['format'], results, save_paths)
+            except ValueError as error:
+                WriteLog("Warning", f"{sample}: an input file could not be read to the end ({error}). "
+                         "Its total and percentages are reported as NA, and saved reads are incomplete")
+            for outcome, path in save_paths.items():
+                if os.path.exists(path):
+                    WriteLog("INFO", f"{sample}: {outcome} reads written to {path}")
+                    if outcome == ASSIGNED and not species_example:
+                        species = lineages.most_common(1)[0][0][-1]
+                        pattern = os.path.join(shlex.quote(os.path.dirname(path)), "*_assigned" + os.path.splitext(path)[1])
+                        species_example = f"seqkit grep -n -r -p 'species={species}$' {pattern} > {species}{os.path.splitext(path)[1]}"
 
-        read_count = {}
-        with open(sampleinfo[0]['paf'], "r") as paf_file:
-            for line in paf_file:
-                element = line.split("\t")
-                if len(element) < 11:
-                    continue
-                try:
-                    if int(element[9]) >= int(options.residuemaches) and \
-                       int(element[10]) >= int(options.blocklength):
-                           seqname = element[5][:15]
-                           read_count[seqname] = read_count.get(seqname, 0) + 1
-                except ValueError:
-                    continue
+        stat = statistics[sample] = ReadStatistics(outcomes, lengths)
+        WriteLog("INFO", f"{sample}: " + ", ".join([
+            "NA input reads" if stat.total is None else f"{stat.total:,} input reads",
+            f"{'NA' if stat.total is None else stat.describe(UNMAPPED)} unmapped",
+            f"{stat.describe(SUSPECTED_CHIMERIC)} suspected chimeric",
+            f"{stat.describe(QC_FAILED)} QC failed",
+            f"{stat.describe(ASSIGNED)} taxonomically assigned",
+        ]))
+        short = stat.shorter_than(short_limit)
+        if short:
+            WriteLog("Warning", f"{sample}: {short:,} input reads ({100 * short / stat.total:.2f}%) are shorter "
+                     f"than {short_limit:,} bp (shortest: {min(lengths):,} bp)", in_report=False)
+        if lengths is not None:
+            report_data['lengths'][sample] = (lengths, assigned_lengths, short)
 
-        result = {}
-        for seqname, count in read_count.items():
-            if seqname in accession_taxa:
-                seqinfo = accession_taxa[seqname]
-                result[seqinfo] = result.get(seqinfo, 0) + count
-        sorted_result = sorted(result.items(), key=lambda x: x[-1], reverse=True)
-        classification_path = "%s/%s.txt" % (outfolder, os.path.basename(sample))
-        with open(classification_path, "w") as outfile:
-            for i in sorted_result:
-                outfile.write("\t".join(i[0]) + "\t" + str(i[1]) + "\n")
-        classification_list.append(classification_path)
+    report_data['short_limit'] = short_limit
+    short = sum(stat.shorter_than(short_limit) for stat in statistics.values())
+    if short:
+        total = sum(stat.total or 0 for stat in statistics.values())
+        WriteLog("Warning", f"{short:,} of {total:,} input reads ({100 * short / total:.2f}%) are shorter than "
+                 f"{short_limit:,} bp. 16S-ITS-23S rRNA operon reads are usually longer than 3,500 bp, and much shorter "
+                 f"reads rarely pass the thresholds. Consider removing reads shorter than {short_limit:,} bp "
+                 "before running MIrROR, for example with NanoFilt or chopper.")
 
-    return len(filepersample) == len(classification_list)
+    if species_example:
+        WriteLog("INFO", "The header of each assigned read ends with species=NAME, so you can extract all reads "
+                 f"of one species from all samples at once, for example:\n    {species_example}")
+
+    statistics_path = os.path.join(options.outputfolder, "read_statistics.tsv")
+    write_read_statistics(statistics_path, ["sample", "input_format"], [
+        ((sample, filepersample[sample][0]['format']), stat) for sample, stat in statistics.items()
+    ])
+    WriteLog("INFO", f"Created read statistics: {statistics_path}")
+
+    if grouporder:
+        group_path = os.path.join(options.outputfolder, "read_statistics_by_group.tsv")
+        rows = []
+        for level, column in enumerate(grouporder):
+            members = {}
+            for sample, stat in statistics.items():
+                members.setdefault(sample_group(sample, level), []).append(stat)
+            for value, stats in sorted(members.items()):
+                rows.append(((column, value, len(stats)), sum(stats[1:], stats[0])))
+        write_read_statistics(group_path, ["group", "value", "samples"], rows)
+        WriteLog("INFO", f"Created read statistics by group: {group_path}")
+    return True
 
 ###################
-def Get_Operon():
-    Annofile = db_path(".tsv")
-    taxa_count={}
-    o_idx = None
-    
-    with open(Annofile, "r") as infile:
-        header_parsed = False
-        o_idx = None
-        s_idx = None
-        for full_lineage in infile:
-            line = full_lineage.strip()
-            if not line:
-                continue
-            if line.startswith('#'):
-                cols = [c.replace("#", "").strip().lower() for c in line.split("\t")]
-                if 'operon' in cols:
-                    o_idx = cols.index('operon')
-                    s_idx = len(cols)
-                    header_parsed = True
-                continue
+def sample_stem(sample):
+    return re.sub(r"\.(fasta|fa|fastq|fq|paf)(\.gz)?$", "", os.path.basename(sample), flags=re.I)
 
-            cols = line.split("\t")
+###################
+def saved_reads_path(sample, outcome, input_format):
+    folder = os.path.join(options.outputfolder, "Reads")
+    path = os.path.join(folder, f"{sample_stem(sample)}_{outcome}.{input_format.lower()}")
+    if os.path.exists(path):  # e.g. BC01.fastq and BC01.fq in one run
+        path = os.path.join(folder, f"{os.path.basename(sample)}_{outcome}.{input_format.lower()}")
+    return path
 
-            if not header_parsed and cols[0].lower() == 'accession':
-                col_lower = [c.lower() for c in cols]
-                o_idx = col_lower.index('operon')
-                s_idx = len(col_lower) - 1
-                header_parsed = True
-                continue
-
-            try:
-                operon = int(cols[o_idx])
-                species = cols[s_idx]
-                taxa_count.setdefault(species, []).append(operon)
-            except (ValueError, IndexError, TypeError):
-                continue
-    return {key: sum(vals) / len(vals) for key, vals in taxa_count.items()}
+###################
+def sample_group(sample, level):
+    groups = filepersample[sample][0]['group']
+    return groups[level] if level < len(groups) and groups[level] else 'None'
 
 ###################
 def build_grouplines():
@@ -407,73 +482,52 @@ def build_grouplines():
     for level in range(len(grouporder)):
         wlist = [grouporder[level]]
         for sample in sampleorder:
-            g = 'None'
-            try:
-                g = filepersample[sample][0]['group'][level]
-            except IndexError:
-                pass
-            wlist.append(g)
+            wlist.append(sample_group(sample, level))
         grouplines.append("\t".join(wlist) + "\n")
 
     return grouplines
 
 ###################
-def load_sample_data(outfile_list, tagstr):
+def load_sample_data(sample_files):
     SAMPLEDATA = {}
-    all_taxa = []
-    for outfile in outfile_list:
-        samplename = os.path.basename(outfile).replace(tagstr, "")
+    all_taxa = set()
+    for samplename, outfile in sample_files.items():
         SAMPLEDATA[samplename] = {}
-        with open(outfile, "r") as fp:
+        with open(outfile, "r", encoding="utf-8") as fp:
             for line in fp:
                 parts = line.strip().split()
                 if len(parts) >= 2:
                     SAMPLEDATA[samplename][parts[0]] = parts[1]
-                    all_taxa.append(parts[0])
+                    all_taxa.add(parts[0])
 
-    return SAMPLEDATA, sorted(set(all_taxa))
+    return SAMPLEDATA, sorted(all_taxa)
 
 ###################
-def Make_Merged_Sample_type(outfile_list, tagstr, outfilename):
-    SAMPLEDATA, taxa = load_sample_data(outfile_list, tagstr)
+def Make_Merged_Sample_type(sample_files, outfilename, krona_filename):
+    SAMPLEDATA, taxa = load_sample_data(sample_files)
     grouplines = build_grouplines()
 
-    with open(outfilename, "w") as fpout:
+    with open(outfilename, "w", encoding="utf-8") as fpout, open(krona_filename, "w", encoding="utf-8") as fpkrona:
+        fpout.write("\t".join(['#Name'] + sampleorder) + "\n")
+        fpkrona.write("\t".join(sampleorder + ['taxonomy']) + "\n")
+        for gl in grouplines:
+            fpout.write(gl)
+        for kind in taxa:
+            counts = [SAMPLEDATA[sample].get(kind, '0') for sample in sampleorder]
+            fpout.write("\t".join([kind] + counts) + "\n")
+            fpkrona.write("\t".join(counts + [kind]) + "\n")
+
+###################
+def Make_Merged_Sample_type1(sample_files, outfilename):
+    SAMPLEDATA, taxa = load_sample_data(sample_files)
+    grouplines = build_grouplines()
+
+    with open(outfilename, "w", encoding="utf-8") as fpout:
         fpout.write("\t".join(['#Name'] + sampleorder) + "\n")
         for gl in grouplines:
             fpout.write(gl)
         for kind in taxa:
             row = [kind] + [SAMPLEDATA.get(s, {}).get(kind, '0') for s in sampleorder]
-            fpout.write("\t".join(row) + "\n")
-
-    if options.stackedplot or options.visualized:
-        with open(outfilename + ".forgraph", "w") as fpout:
-            fpout.write("\t".join(['#Name'] + sampleorder) + "\n")
-            for kind in taxa:
-                row = [kind] + [SAMPLEDATA.get(s, {}).get(kind, '0') for s in sampleorder]
-                fpout.write("\t".join(row) + "\n")
-
-###################
-def Make_Merged_Sample_type1(outfile_list, tagstr, outfilename):
-    SAMPLEDATA, taxa = load_sample_data(outfile_list, tagstr)
-    grouplines = build_grouplines()
-
-    with open(outfilename, "w") as fpout:
-        fpout.write("\t".join(['#Name'] + sampleorder) + "\n")
-        for gl in grouplines:
-            fpout.write(gl)
-        for kind in taxa:
-            row = [kind] + [SAMPLEDATA.get(s, {}).get(kind, '0') for s in sampleorder]
-            fpout.write("\t".join(row) + "\n")
-
-###################
-def Make_Merged_Sample_type2(outfile_list, tagstr, outfilename):
-    SAMPLEDATA, taxa = load_sample_data(outfile_list, tagstr)
-
-    with open(outfilename, "w") as fpout:
-        fpout.write("\t".join(sampleorder + ['taxonomy']) + "\n")
-        for kind in taxa:
-            row = [SAMPLEDATA.get(s, {}).get(kind, '0') for s in sampleorder] + [kind]
             fpout.write("\t".join(row) + "\n")
 
 ###################
@@ -482,11 +536,8 @@ def step4_Makeoutfile():
     outfolder = "%s/%s"%(options.outputfolder, ProcessStep[4])
     SEP = ';'
     
-    taxa_ave = Get_Operon()
-    category = get_taxonomy_categories()
-
-    outfile_list = []
-    outfile_levelremove_list = []
+    sample_files = {}
+    ranked_sample_files = {}
 
     for sample, sampleinfo in filepersample.items():
         classification_path = "%s/%s.txt" % (infolder, os.path.basename(sample))
@@ -496,25 +547,11 @@ def step4_Makeoutfile():
         WDATA = {}
         WDATA_remove = {}
 
-        with open(classification_path, "r") as fp:
+        with open(classification_path, "r", encoding="utf-8") as fp:
             for line in fp:
-                line_temp = line.strip().split()
-                if not line_temp:
-                    continue
-                taxa_fields = line_temp[:-1]
-                try:
-                    count = int(float(line_temp[-1]))
-                except ValueError:
-                    continue
-
-                new_line_temp = [
-                        "%s__%s" % (category[i], v) if i < len(category) else v
-                        for i, v in enumerate(taxa_fields)
-                ]
-
-                taxa_species = line_temp[-2] if len(line_temp) >= 2 else ''
-                if options.normalization and taxa_species in taxa_ave and taxa_ave[taxa_species] > 0:
-                    count = count / taxa_ave[taxa_species]
+                *taxa_fields, count = line.rstrip("\n").split("\t")
+                count = int(count)
+                new_line_temp = ["%s__%s" % (rank[0], name) for rank, name in zip(ranks, taxa_fields)]
 
                 tempstr = SEP.join(new_line_temp)
                 WDATA[tempstr] = WDATA.get(tempstr, 0) + count
@@ -523,147 +560,128 @@ def step4_Makeoutfile():
                     t2 = SEP.join(new_line_temp[:i])
                     WDATA_remove[t2] = WDATA_remove.get(t2, 0) + count
 
-        with open(outfile_path, "w") as fp:
+        with open(outfile_path, "w", encoding="utf-8") as fp:
             for k, v in WDATA.items():
                 fp.write("%s %s\n" % (k, round(v)))
-        with open(outfile_levelremove_path, "w") as fp:
+        with open(outfile_levelremove_path, "w", encoding="utf-8") as fp:
             for k, v in WDATA_remove.items():
                 fp.write("%s %s\n" % (k, round(v)))
 
-        outfile_list.append(outfile_path)
-        outfile_levelremove_list.append(outfile_levelremove_path)
+        sample_files[sample] = outfile_path
+        ranked_sample_files[sample] = outfile_levelremove_path
 
     merged_file = "%s/OUTPUT_std.txt" % outfolder
-    Make_Merged_Sample_type(outfile_list, '_out.txt', merged_file)
+    merged_type2 = "%s/OUTPUT_std_type2.txt" % outfolder
+    Make_Merged_Sample_type(sample_files, merged_file, merged_type2)
     WriteLog("INFO", "Created feature table (standard version) : %s" % merged_file)
 
     merged_mpa = "%s/OUTPUT_mpa.txt" % outfolder
-    Make_Merged_Sample_type1(outfile_levelremove_list, '_out_removelevel.txt', merged_mpa)
+    Make_Merged_Sample_type1(ranked_sample_files, merged_mpa)
     WriteLog("INFO", "                      (MetaPhlAn version): %s" % merged_mpa)
 
-    merged_type2 = "%s/OUTPUT_std_type2.txt" % outfolder
-    Make_Merged_Sample_type2(outfile_list, '_out.txt', merged_type2)
     WriteLog("INFO", "                      (for Krona plot)   : %s" % merged_type2)
 
-    for rfile in outfile_list + outfile_levelremove_list:
+    for rfile in [*sample_files.values(), *ranked_sample_files.values()]:
         if os.path.isfile(rfile):
             os.unlink(rfile)
 
     return True
 
 ###################
-def stacked_plot(result, taxa_level, outfile_pdf):
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    import pandas as pd
+def make_krona_plots(table_path, outfolder):
+    importer = which("ktImportText")
+    if importer is None:
+        WriteLog("Warning", "KronaTools (ktImportText) not found in $PATH. "
+                 "Install with: mamba install -c conda-forge -c bioconda krona")
+        return
+    importer = os.path.abspath(importer)
 
-    SEP = ";"
-    levels = get_lineage_levels()
-    rank_prefixes = [l[0] + "__" for l in levels]
+    with open(table_path, "r", encoding="utf-8") as table:
+        samples = table.readline().rstrip("\n").split("\t")[:-1]
+        sample_counts = {sample: [] for sample in samples}
+        for line in table:
+            *counts, lineage = line.rstrip("\n").split("\t")
+            for sample, count in zip(samples, counts):
+                if count != '0':
+                    sample_counts[sample].append((lineage, int(count)))
 
-    try:
-        cmap = matplotlib.colormaps.get_cmap("Spectral")
-    except AttributeError:
-        import matplotlib.cm as cm
-        cmap = cm.get_cmap("Spectral")
+    krona_dir = os.path.join(outfolder, "krona")
+    os.makedirs(krona_dir, exist_ok=True)
+    taxonomy_header = ";".join(ranks)
+    with TemporaryDirectory(dir=outfolder) as workdir:
+        text_path = os.path.join(workdir, "lineages.txt")
+        for sample, entries in sample_counts.items():
+            name = os.path.basename(sample)
+            report_path = os.path.join(krona_dir, name + ".tsv")
+            total = sum(count for _, count in entries)
+            with open(report_path, "w", encoding="utf-8") as report:
+                report.write(f"{taxonomy_header}\thits\tpercent\n")
+                for lineage, count in sorted(entries, key=lambda entry: (-entry[1], entry[0])):
+                    report.write(f"{lineage}\t{count}\t{100 * count / total:.2f}\n")
+            with open(text_path, "w", encoding="utf-8") as text_file:
+                for lineage, count in sorted(entries):
+                    text_file.write(f"{count}\t" + lineage.replace(";", "\t") + "\n")
 
-    df = pd.read_csv(result, sep="\t")
-
-    df = df[df['#Name'].str.startswith(tuple(rank_prefixes))]
-
-    target_prefix = taxa_level[0] + "__"
-
-    def extract_level(taxonomy):
-        for part in taxonomy.split(SEP):
-            if part.startswith(target_prefix):
-                return part
-        return taxonomy.split(SEP)[0]
-
-    df['#Name'] = df['#Name'].apply(extract_level)
-    df = df.groupby('#Name').sum(numeric_only=True)
-
-    col_sums = df.sum()
-    col_sums = col_sums.replace(0, 1)
-    df = df.div(col_sums).transpose()
-
-    n_samples = len(df)
-    n_taxa = len(df.columns)
-    fig_width = max(6, n_samples * 0.7 + 3)
-    fig, ax = plt.subplots(figsize=(fig_width, 6))
-
-    df.plot(kind='bar', stacked=True, rot=45, cmap=cmap, ax=ax)
-    ax.set_title("Stacked bar plot — %s level" % taxa_level, fontsize=12)
-    ax.set_xlabel("Sample", fontsize=10)
-    ax.set_ylabel("Relative abundance", fontsize=10)
-    ax.legend(loc='upper left', bbox_to_anchor=(1.01, 1), ncol=1,
-              fontsize=7, title=taxa_level, title_fontsize=8)
-    ax.set_ylim(0, 1)
-    ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(xmax=1, decimals=0))
-    plt.tight_layout()
-    plt.savefig(outfile_pdf, format='pdf', bbox_inches='tight')
-    plt.close(fig)
+            chart_path = os.path.join(krona_dir, name + ".html")
+            result = subprocess.run(
+                [importer, "lineages.txt", "-n", name, "-o", chart_path],
+                cwd=workdir, capture_output=True, text=True,
+            )
+            if result.returncode != 0:
+                detail = result.stderr.strip() or result.stdout.strip()
+                WriteLog("Warning", f"Could not generate Krona plot for {sample}: {detail}")
+            else:
+                WriteLog("INFO", f"Created Krona plot for {sample}: {chart_path}")
 
 ###################
 def step5_graph():
-    infolder = "%s/%s"%(options.outputfolder, ProcessStep[4])
-    outfolder = "%s/%s"%(options.outputfolder, ProcessStep[5])
-    mirror_abspath = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    
-    merged_file_forgraph = "%s/OUTPUT_std.txt.forgraph" % infolder
-    merged_type2_file = "%s/OUTPUT_std_type2.txt" % infolder
-
-    mustremovefile = []
-
-    if options.krona or options.visualized:
-        krona_log_file = "%s/krona.log" % outfolder
-        krona_dir = "%s/krona" % outfolder
-        if os.path.isdir(krona_dir):
-            subprocess.run(["rm", "-rf", krona_dir])
-        mustremovefile.append(krona_log_file)
-
-        plot_sh = "%s/graph.sh" % outfolder
-        with open(plot_sh, "w") as fpout:
-            fpout.write("cd %s\n" % outfolder)
-            fpout.write("%s/lib/OTUsamples2krona.v0.2.2.sh %s > %s 2>&1\n" % (
-                        mirror_abspath, merged_type2_file, krona_log_file))
-        mustremovefile.append(plot_sh)
-
-        ret = subprocess.run(["sh", plot_sh])
-        if ret.returncode != 0:
-            WriteLog("Warning", "Krona plot generation may have encountered errors. "
-                     "Ensure KronaTools (ktImportText) is installed and in $PATH.")
-
-    if options.stackedplot or options.visualized:
-        levels = get_lineage_levels()
-        for level in levels:
-            outfile_pdf = "%s/stacked_%s.pdf" % (outfolder, level)
-            try:
-                stacked_plot(merged_file_forgraph, level, outfile_pdf)
-                pad = " " * max(1, 10 - len(level))
-                if level == levels[0]:
-                    WriteLog("INFO", "Created stacked bar plot (%s)%s: %s" % (level, pad, outfile_pdf))
-                else:
-                    WriteLog("INFO", "                         (%s)%s: %s" % (level, pad, outfile_pdf))
-            except Exeption as e:
-                WriteLog("Warning", "Could not generate stacked plot for %s: %s" % (level, str(e)))
-
-    mustremovefile.append(merged_file_forgraph)
-
-    for rfile in mustremovefile:
-        if os.path.isfile(rfile):
-            if os.path.basename(rfile) == 'krona.log':
-                WriteLog("INFO", "Log from OTUsamples2krona")
-                with open(rfile, "r") as fp:
-                    for line in fp:
-                        WriteLog("LOG", line.strip(), True)
-            os.unlink(rfile)
-
-    if options.krona or options.visualized:
-        if os.path.isdir("%s/krona" % outfolder):
-            WriteLog("INFO", "Created Krona plot : %s/krona" % outfolder)
+    table_path = os.path.join(options.outputfolder, ProcessStep[4], "OUTPUT_std_type2.txt")
+    make_krona_plots(table_path, os.path.join(options.outputfolder, ProcessStep[5]))
 
     return True
+
+###################
+def make_report():
+    folder = options.outputfolder
+    names = [sample_stem(sample) for sample in sampleorder]
+    if len(set(names)) < len(names):  # e.g. BC01.fastq and BC01.fq in one run
+        names = [os.path.basename(sample) for sample in sampleorder]
+
+    parameters = [("Minimum number of residue matches (-m)", f"{options.residuemaches} bp"),
+                  ("Minimum alignment block length (-b)", f"{options.blocklength} bp")]
+    if 'minimap2' in report_data:
+        parameters += [("minimap2 preset (-x)", options.preset),
+                       ("Query bases loaded at once (-M)", options.minibatch),
+                       ("Threads (-t)", str(options.threads))]
+    parameters += [("Saved reads (--save-reads)", ", ".join(options.save_reads) or "none"),
+                   ("MIrROR version", MYVERSION.split()[-1]),
+                   ("MIrROR database", ", ".join(filter(None, [report_data['database'], report_data.get('index')]))),
+                   ("minimap2 version", report_data.get('minimap2', "not used, because the input is PAF"))]
+
+    path = os.path.join(folder, "MIrROR_report.html")
+    try:
+        _, *taxa = read_table(os.path.join(folder, ProcessStep[4], "OUTPUT_std_type2.txt"))
+        write_report(path, {
+            'title': options.report_title,
+            'version': MYVERSION,
+            'date': datetime.date.today().strftime("%b %d, %Y"),
+            'warnings': report_data['warnings'],
+            'samples': names,
+            'groups': [(column, [sample_group(sample, level) for sample in sampleorder])
+                       for level, column in enumerate(grouporder)],
+            'sampleTable': read_table(os.path.join(folder, "read_statistics.tsv")),
+            'groupTable': read_table(os.path.join(folder, "read_statistics_by_group.tsv")) if grouporder else [],
+            'lengths': length_histograms([report_data['lengths'].get(sample) for sample in sampleorder]),
+            'shortLimit': report_data['short_limit'],
+            'ranks': ranks,
+            'taxa': [(lineage, *map(int, counts)) for *counts, lineage in taxa],
+            'command': list(map(shlex.quote, mycommand)),
+            'parameters': parameters,
+        })
+    except (OSError, ValueError) as error:
+        WriteLog("Warning", f"Could not write the HTML report: {error}")
+    else:
+        WriteLog("INFO", f"Created HTML report (open it in a web browser): {path}")
 
 ###################
 def Proceeding(step):
@@ -688,7 +706,7 @@ def Proceeding(step):
     elif( step == 3 ):
         WriteLog("INFO","[STEP 3] %s"%(ProcessStep[step]) )
         MakeFolder(step)
-        return step3_Annotaion(skipmapping)
+        return step3_Annotation()
 
     elif( step == 4 ):
         WriteLog("INFO","[STEP 4] %s"%(ProcessStep[step]) )
@@ -704,35 +722,44 @@ def Proceeding(step):
 
 ###################
 def Main(l_options,l_args, l_command):
-    global options, args, fplog, mycommand, skipmapping
+    global options, args, fplog, mycommand
 
     start = time.time()
     options = l_options
     args = l_args
     mycommand = l_command
-    
+
+    fplog = io.StringIO() # the result folder is created after the checks, so that a mistake leaves nothing behind
+
+    if options.normalization:
+        WriteLog("Warning", "-n/--Normalization is deprecated and was ignored. "
+                 "Counts are NOT normalized, because the operon numbers in the MIrROR database "
+                 "are not reliable copy numbers. This option will be removed in v1.3.")
+
+    if not all([ConfirmInput_main(), check_samples(), check_mapping()]): # a list, to show all problems at once
+        WriteLog("Error", "The analysis was not started. Correct the problem above and run MIrROR again")
+        sys.exit(1)
+
+    os.mkdir(options.outputfolder)
     fplogfile = MakeLogfile()
-    fplog = open(fplogfile,"w")
-    
-    rv = ConfirmInput_main()
-    if( rv ):
-        WriteLog("INFO",'MIrROR analysis Start')
-        CurrentProcess = {1:'Input QC',2:'Read Mapping',3:'Taxonomic Classification',4:'Feature Table Construction'}
+    checks = fplog.getvalue()
+    fplog = open(fplogfile, "w", encoding="utf-8", buffering=1) # line by line, so that it can be followed
+    fplog.write(checks)
 
-        if( options.krona or options.stackedplot or options.visualized ):
-            CurrentProcess[5] = 'Visualization'
+    WriteLog("INFO",'MIrROR analysis Start')
+    CurrentProcess = {1:'Input QC',2:'Read Mapping',3:'Taxonomic Classification',4:'Feature Table Construction'}
 
-        for step, foldname in CurrentProcess.items():
-            rv = Proceeding(step)
-            if( not rv ):
-                WriteLog("Error","Error occurred during step %s"%(foldname))
-                fplog.close()
-                sys.exit(1)
-        WriteLog("INFO",'MIrROR analysis Completed!')
-    else:
-        WriteLog("Error",'Input File Error -check file paths and database.')
+    if( options.krona ):
+        CurrentProcess[5] = 'Visualization'
 
-    elapsed = datetime.timedelta(seconds=time.time()-start)
-    WriteLog("INFO", "\n%-26s : %s" % ("Total time used",elapsed), True)
+    for step, foldname in CurrentProcess.items():
+        if( not Proceeding(step) ):
+            WriteLog("Error","Error occurred during step %s"%(foldname))
+            fplog.close()
+            sys.exit(1)
+    make_report()
+    WriteLog("INFO",'MIrROR analysis Completed!')
+
+    WriteLog("INFO", "\n%-26s : %s" % ("Total time used", duration(start)), True)
     fplog.close()
     print("\nMIrROR analysis log file is created : %s\n" % (fplogfile))
