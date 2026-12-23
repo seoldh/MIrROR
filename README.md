@@ -10,12 +10,14 @@ With the advancement of long-read sequencing technologies, the field of metataxo
 
 - **HTML report:** charts and tables of every run in one file
 - **Read statistics:** unmapped, QC-failed, suspected chimeric and assigned reads per sample and group
+- **Installation check:** `--test` analyzes a small example, without a database
 - **Database download:** one command (`--download-db`)
 - **Release 02 cut to your primers:** maps 1.6–3.5 times faster than full length, with about half the memory
 - **Suspected chimeric reads:** set aside in a separate file
 - **Read counts:** each read is counted once, so abundances can differ slightly from v1.1
 - **Saved reads:** unmapped, QC-failed or assigned reads in separate files (`--save-reads`)
 - **Folders as input:** for example, the barcode folders of MinKNOW
+- **Shorter command:** `MIrROR` (`MIrROR.py` still works)
 - **`-n` is deprecated:** no effect, will be removed in v1.3
 - **`-S` and `-V` are removed:** stacked bar plots are now in the HTML report
 
@@ -38,11 +40,14 @@ mamba activate MIrROR
 git clone https://github.com/seoldh/MIrROR.git
 cd MIrROR
 
+# Check the installation with a small example (a few seconds)
+./MIrROR --test
+
 # Download release 02, cut to the primers of the sample data
-./MIrROR.py -d DBDIR --download-db r02-27F-2241R
+./MIrROR -d DBDIR --download-db r02-27F-2241R
 
 # Analyze a sample (about 15 minutes with 4 threads, faster with more: -t 16)
-./MIrROR.py -d DBDIR -o result_BC01 sample_data/BC01.fastq
+./MIrROR -d DBDIR -o result_BC01 sample_data/BC01.fastq
 ```
 
 Then open `result_BC01/MIrROR_report.html` in a web browser. For your own data, [choose the database for your primers](#choose-the-database-for-your-primers).
@@ -69,7 +74,7 @@ Then open `result_BC01/MIrROR_report.html` in a web browser. For your own data, 
 Sets #4 and #5 are recommended based on the *in silico* analysis in Lee et al. (2026): #4 has the best archaeal coverage (75.78%) and #5 the highest bacterial coverage (98.81%). 27F–2241R was used in release 01 studies. No primer set amplifies all taxa equally well, so check the coverage of your taxa of interest with the [MIrROR Primer Checker](https://github.com/jisoll/MirrorPrimerChecker) before you plan an experiment.
 
 ```bash
-./MIrROR.py -d DBDIR --download-db r02-341F-2241R
+./MIrROR -d DBDIR --download-db r02-341F-2241R
 ```
 
 The download is up to 140 MB. Building the index takes about 1 minute, 5 GB of memory and 2.3 GB of disk space. If the download stops, run the command again to continue it. Use a separate directory for each database.
@@ -82,7 +87,7 @@ For other primers, cut the full-length sequences yourself with [QIIME 2](https:/
 
 ```bash
 # 1. Download the full-length sequences and the taxonomy table
-./MIrROR.py -d DBDIR --download-db r02-fasta
+./MIrROR -d DBDIR --download-db r02-fasta
 
 # 2. Import the sequences and their species names into QIIME 2
 awk -F'|' '/^>/ {print substr($0, 2) "\t" $4}' DBDIR/MIrROR_r02.fa > species.tsv
@@ -124,14 +129,15 @@ For 27F–2241R, we cut only behind 2241R (`--p-f-primer N`), because release 02
 ## Dependencies
 | Dependency | Purpose | Install |
 |------------|---------|---------|
-| Python 3 | Core workflow, including read statistics and the HTML report | `mamba install -c conda-forge python` |
+| Python 3.7 or later | Core workflow, including read statistics and the HTML report | `mamba install -c conda-forge python` |
 | [Minimap2](https://github.com/lh3/minimap2) | Read mapping for FASTA/FASTQ and building the database index | `mamba install -c conda-forge -c bioconda minimap2` |
 | [KronaTools](https://github.com/marbl/Krona) | Optional Krona plots (`-K`) | `mamba install -c conda-forge -c bioconda krona` |
 
 ## Usage
 ```
-usage: MIrROR.py [options] (-d DBDIR) INPUTFILE
-       MIrROR.py --download-db NAME (-d DBDIR)
+usage: MIrROR [options] (-d DBDIR) INPUTFILE
+       MIrROR --download-db NAME (-d DBDIR)
+       MIrROR --test
 
 Input:
   INPUTFILE             FASTA/FASTQ/PAF file(s), folder(s) of reads or a sample list [required]
@@ -143,13 +149,16 @@ Main options:
   -t, --threads INT     number of threads (default: 4)
 
 Database download:
-  --download-db NAME    download a database to DBDIR, check it, describe it and exit. Release 02 cut to your primers:
-                        r02-519F-2428R, r02-341F-2241R or r02-27F-2241R (0.1 GB); r02-fasta: full-length sequences of
-                        release 02, to cut to other primers (2.4 GB); r01: release 01 (0.9 GB)
+  --download-db NAME    download a database to DBDIR, check it, describe it and exit. NAME is one of:
+                        r02-519F-2428R  release 02 cut to 519F-2428R (0.1 GB)
+                        r02-341F-2241R  release 02 cut to 341F-2241R (0.1 GB)
+                        r02-27F-2241R   release 02 cut to 27F-2241R (0.1 GB)
+                        r02-fasta       release 02 uncut, for other primers (2.4 GB)
+                        r01             release 01 (0.9 GB)
 
 Mapping options:
-  -x, --preset STR      preset options to optimize alignment for different platforms. map-pb/map-hifi/map-ont -
-                        CLR/HiFi/Nanopore (default: map-ont)
+  -x, --preset STR      preset options to optimize alignment for different platforms.
+                        map-pb/map-hifi/map-ont - CLR/HiFi/Nanopore (default: map-ont)
   -M, --minibatch NUM   number of query bases loaded to memory at once. K/M/G suffix accepted. (default: 500M)
 
 Threshold options:
@@ -168,6 +177,8 @@ Visualization options:
   -K, --Krona           create a Krona plot (requires KronaTools)
 
 Others:
+  --test                check the installation with a small built-in example, without a database (output directory:
+                        ./MIrROR_test)
   -h, --help            show this help message and exit
   -v, --version         show program's version number and exit
 ```
@@ -177,7 +188,7 @@ Others:
 MIrROR accepts FASTA and FASTQ files (also `.gz`), PAF files, folders and sample lists. A folder counts as one sample, so you can use the barcode folders of MinKNOW:
 
 ```bash
-./MIrROR.py -d DBDIR fastq_pass/barcode*
+./MIrROR -d DBDIR fastq_pass/barcode*
 ```
 
 16S-ITS-23S rRNA operon reads are usually longer than 3,500 bp. Reads shorter than 3,000 bp rarely pass the default thresholds, so remove them first, for example with chopper or NanoFilt.
