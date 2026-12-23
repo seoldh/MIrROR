@@ -2,6 +2,7 @@ import csv
 import gzip
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -54,7 +55,8 @@ class ReportTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.directory = Path(directory.name)
+        self.directory = Path(directory.name) / "my [data]"  # names with spaces and brackets have to work, too
+        self.directory.mkdir()
 
     def test_input_reads_are_counted_and_saved_by_outcome(self):
         reads, saved = self.directory / "sample.fastq.gz", self.directory / "Reads" / "saved"
@@ -210,7 +212,7 @@ class ReportTests(unittest.TestCase):
         report = self.read_report(output)
         self.assertEqual((report["title"], report["samples"], report["groupTable"]), (title, ["sample"], []))
         self.assertEqual(report["command"][1:3] + report["command"][-3:],
-                         ["-d", f"{self.directory}/database", "--report-title", f"'{title}'", str(reads)])
+                         ["-d", shlex.quote(f"{self.directory}/database"), "--report-title", f"'{title}'", shlex.quote(str(reads))])
         lengths, = report["lengths"]["samples"]
         self.assertEqual((sum(lengths["all"]), sum(lengths["assigned"]), lengths["assigned"][40], lengths["short"]),
                          (5, 1, 1, 2))
@@ -304,7 +306,8 @@ with open(output, "w") as paf:
                 ([self.directory / "smaple.fastq"], nothing, f"File Not Exist : {self.directory}/smaple.fastq",
                  "'minimap2' not found in $PATH"),
                 ([reads, reads], minimap2, f"Sample file duplicated in input: {reads.name}"),
-                (["-x", "map-xyz", reads], minimap2, "does not accept the options: [ERROR] unknown preset 'map-xyz'")):
+                (["-x", "map-xyz", reads], minimap2, "does not accept the options: [ERROR] unknown preset 'map-xyz'"),
+                (["-K", reads], {**minimap2, "PATH": str(self.directory)}, "-K needs KronaTools")):
             with self.assertRaises(subprocess.CalledProcessError) as raised:
                 self.run_mirror(*arguments, env=environment)
             for message in (*messages, "The analysis was not started"):

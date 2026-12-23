@@ -64,7 +64,7 @@ class DownloadTests(unittest.TestCase):
     def download(self, *files):
         """Run a download, and return the messages and the printed text."""
         messages, printed = [], io.StringIO()
-        downloads = {"r99": ("MIrROR release 99", files, "Use it with: MIrROR.py -d {folder} INPUTFILE")}
+        downloads = {"r99": ("MIrROR release 99", files, "Use it with: MIrROR -d {folder} INPUTFILE")}
         with mock.patch.multiple(download, DOWNLOADS=downloads, PIECE=PIECE, RETRY_WAIT=0), \
                 contextlib.redirect_stdout(printed):
             download.download_database("r99", str(self.directory), messages.append)
@@ -80,7 +80,7 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual((self.directory / "db.mmi").read_bytes(), CONTENT)
         self.assertEqual([message.split()[0] for message in messages], ["Downloading", "Checksum"] * 2)
         self.assertIn("db.mmi: 1 of 1 MB (100%), checking the file\n", printed)
-        self.assertTrue(printed.endswith(f"MIrROR release 99\n\nUse it with: MIrROR.py -d {self.directory} INPUTFILE\n"))
+        self.assertTrue(printed.endswith(f"MIrROR release 99\n\nUse it with: MIrROR -d {self.directory} INPUTFILE\n"))
 
         self.server.requests.clear()
         messages, printed = self.download(*files)
@@ -193,14 +193,14 @@ class DownloadTests(unittest.TestCase):
     def test_missing_database_is_explained(self):
         reads = self.directory.parent / "reads.fasta"
         reads.write_text(">read\nACGT\n")
-        hint = f"\n  MIrROR.py -d {self.directory} --download-db r02-27F-2241R\n"
+        hint = f"\n  MIrROR -d {self.directory} --download-db r02-27F-2241R\n"
         printed = self.run_mirror(str(reads))
         self.assertIn(f"Database folder not found: {self.directory}. To download release 02", printed)
         self.assertTrue(printed.endswith(hint))
         self.directory.mkdir()
         self.assertIn(hint, self.run_mirror(str(reads)))
         self.assertEqual(download.download_hint("my db", "r01"),
-                         "To download it, run: MIrROR.py -d 'my db' --download-db r01")
+                         "To download it, run: MIrROR -d 'my db' --download-db r01")
 
 
 if __name__ == "__main__":

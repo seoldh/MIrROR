@@ -1,16 +1,15 @@
-#!/usr/bin/env python3
-
 import sys, os, re, codecs, csv, datetime, glob, io, shlex, time, subprocess
+from collections import Counter
 from shutil import which
 from tempfile import TemporaryDirectory
 
-from lib.download import DOWNLOADS, download_hint
-from lib.read_statistics import (ASSIGNED, QC_FAILED, SAVEABLE, SUSPECTED_CHIMERIC, UNMAPPED,
+from lib.download import DOWNLOADS, NO_MINIMAP2, download_hint
+from lib.read_statistics import (ASSIGNED, QC_FAILED, SUSPECTED_CHIMERIC, UNMAPPED,
                                  ReadStatistics, classify_paf, scan_input, write_read_statistics)
 from lib.report import length_histograms, read_table, write_report
 
-MYVERSION = 'MIrROR v1.2'
-BUILDDATE = '2026-12-22'
+MYVERSION = 'MIrROR v1.2.1'
+BUILDDATE = '2026-12-23'
 MYBUILT = "Built on %s" % (datetime.datetime.strptime(BUILDDATE,'%Y-%m-%d').strftime('%b %d %Y'))
 DB_RELEASE = '' #e.g. 'r01', 'r02' - derived from MIrROR_DB_rXX.tsv filename
 options = ''
@@ -39,7 +38,7 @@ def WriteLog(msgtype,msg,onlystring=False,in_report=True):
         report_data['warnings'].append(msg)
 
     currenttime = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    writestr = "[%s] %s : %s" % (currenttime,msgtype,msg) 
+    writestr = "[%s] %s : %s" % (currenttime,msgtype,msg)
     if(onlystring):
         writestr = "%s" % (msg)
 
@@ -51,23 +50,6 @@ def WriteLog(msgtype,msg,onlystring=False,in_report=True):
 def duration(start):
     """Return the time since start as hours:minutes:seconds."""
     return datetime.timedelta(seconds=round(time.time() - start))
-
-#############
-def MakeFolder(curstep, makefolder=True):
-    folder = "%s/%s"%(options.outputfolder, ProcessStep[curstep])
-    if( makefolder and not os.path.isdir(folder) ):
-        os.mkdir(folder)
-
-    return True
-
-#############
-def MakeLogfile():
-    fplogfile = "%s/%s.log" % (
-                options.outputfolder,
-                os.path.basename(options.outputfolder.rstrip("/"))
-    )
-
-    return fplogfile
 
 #############
 def find_input(path):
@@ -132,12 +114,13 @@ def ConfirmInput_main():
     global ranks, accession_taxa
     rv = True
     inputformatstr = ''
-    
+
     DB_BUILD_DATES = {'r02': 'Jan 01 2025'}
-    
-    tsvlist = glob.glob("%s/MIrROR_DB_r*.tsv" % options.databasefolder)+glob.glob("%s/MIrROR_r*.tsv" % options.databasefolder)
+
+    folder = glob.escape(options.databasefolder)
+    tsvlist = glob.glob("%s/MIrROR_DB_r*.tsv" % folder)+glob.glob("%s/MIrROR_r*.tsv" % folder)
     tsvlist.sort(reverse=True)
-    
+
     if len(tsvlist) == 0:
         databasestr = "Could not find MIrROR_DB_rXX.tsv or MIrROR_rXX.tsv in: %s" % options.databasefolder
         databasestr += "\n%28s %s" % ("", download_hint(options.databasefolder))
@@ -154,17 +137,15 @@ def ConfirmInput_main():
             built_str = DB_BUILD_DATES[DB_RELEASE]
         else:
             try:
-                with open(database_tsv, "r") as fp:
-                    headtemp = fp.readline().strip().split()[0].replace("#", "")
-                dbbuild_date = datetime.datetime.strptime(
-                        headtemp + " 00:00:00.00000", '%Y-%m-%d %H:%M:%S.%f')
-                built_str = dbbuild_date.strftime('%b %d %Y')
+                with open(database_tsv, encoding="utf-8") as fp: # its first line can be a date such as #2021-01-21
+                    headtemp = fp.readline().split()[0].replace("#", "")
+                built_str = datetime.datetime.strptime(headtemp, '%Y-%m-%d').strftime('%b %d %Y')
             except (ValueError, IndexError):
                 built_str = "unknown"
 
         databasestr = ("\n%28s " % "").join(find_indexes() + [database_tsv])
         if not find_indexes():
-            databasestr = "(no .mmi found — mapping will be skipped or use existing PAF)\n%28s %s" % ("", database_tsv)
+            databasestr = "(no index (.mmi) found: only PAF files can be used)\n%28s %s" % ("", database_tsv)
 
         report_data['database'] = "%s (built %s)" % (release_label, built_str)
         databasestr += "\n%28s Database %s" % ("", report_data['database'])
@@ -196,7 +177,7 @@ def ConfirmInput_main():
     WriteLog("LOG", "%-26s : %s" % ("Input Format", inputformatstr), True)
     WriteLog("LOG", "%-26s : %s" % ("Group information", ", ".join(grouporder) or "No"), True)
     WriteLog("LOG", "%-26s : Number of residue matches - %d bp, Alignment block length - %d bp" % (
-             "Read filtering threshold", options.residuemaches, options.blocklength), True)
+             "Read filtering threshold", options.residuematches, options.blocklength), True)
     WriteLog("LOG", "\n", True)
 
     return rv
@@ -295,9 +276,13 @@ def minimap2_error(returncode, messages):
     return "exit code %d" % returncode
 
 ###################
+def samples_to_map():
+    return {sample: info[0] for sample, info in filepersample.items() if info[0]['format'] in ('FASTQ', 'FASTA')}
+
+###################
 def check_mapping():
     """Return whether the reads can be mapped: with one index, minimap2 and options that minimap2 accepts."""
-    if not DB_RELEASE or not any(info[0]['format'] in ('FASTQ', 'FASTA') for info in filepersample.values()):
+    if not DB_RELEASE or not samples_to_map():
         return True
 
     indexes = find_indexes()
@@ -311,8 +296,7 @@ def check_mapping():
 
     minimap2 = which("minimap2")
     if minimap2 is None:
-        WriteLog("Error", "'minimap2' not found in $PATH. "
-                 "Install with: mamba install -c conda-forge -c bioconda minimap2")
+        WriteLog("Error", NO_MINIMAP2)
     if minimap2 is None or len(indexes) != 1:
         return False
 
@@ -330,39 +314,46 @@ def check_mapping():
     return True
 
 ###################
+def check_krona():
+    """Return whether KronaTools is there, if Krona plots are wanted."""
+    if options.krona and which("ktImportText") is None:
+        WriteLog("Error", "-K needs KronaTools, but ktImportText was not found in $PATH. "
+                 "Run MIrROR without -K, or install it with: mamba install -c conda-forge -c bioconda krona")
+        return False
+    return True
+
+###################
 def step1_Rawdata():
     label = "sample" if len(filepersample) == 1 else "samples"
     WriteLog("INFO", "%d %s to process" % (len(filepersample), label))
     return True
 
 ###################
-def step2_Mapping(exemapping):
+def step2_Mapping():
     outfolder = "%s/%s"%(options.outputfolder, ProcessStep[2])
+    samples = samples_to_map()
+    rv = True
 
-    mapping_list = []
-    idx = 0
-    for sample, sampleinfo in filepersample.items():
-        if sampleinfo[0]['format'] in ['FASTQ', 'FASTA']:
-            idx += 1
-            WriteLog("INFO", f"{idx} / {exemapping} Mapping {sample}...")
-            start = time.time()
+    for idx, (sample, info) in enumerate(samples.items(), start=1):
+        WriteLog("INFO", f"{idx} / {len(samples)} Mapping {sample}...")
+        start = time.time()
 
-            mapping_path = "%s/%s_minimap.paf" % (outfolder, os.path.basename(sample))
-            log_mapping_path = "%s.log" % mapping_path
+        mapping_path = "%s/%s_minimap.paf" % (outfolder, os.path.basename(sample))
+        log_mapping_path = "%s.log" % mapping_path
 
-            with open(log_mapping_path, "w") as log_fp:
-                ret = subprocess.run([*mapping_command, *sampleinfo[0]['files'], "-o", mapping_path], stderr=log_fp)
+        with open(log_mapping_path, "w") as log_fp:
+            ret = subprocess.run([*mapping_command, *info['files'], "-o", mapping_path], stderr=log_fp)
 
-            if ret.returncode == 0:
-                WriteLog("INFO", f"{sample}: mapped in {duration(start)}")
-                mapping_list.append(mapping_path)
-                sampleinfo[0]['paf'] = mapping_path
-            else:
-                with open(log_mapping_path, encoding="utf-8", errors="replace") as log_fp:
-                    reason = minimap2_error(ret.returncode, log_fp.read())
-                WriteLog("Error", "Minimap2 failed for sample %s: %s. Its log: %s" % (sample, reason, log_mapping_path))
+        if ret.returncode == 0:
+            WriteLog("INFO", f"{sample}: mapped in {duration(start)}")
+            info['paf'] = mapping_path
+        else:
+            with open(log_mapping_path, encoding="utf-8", errors="replace") as log_fp:
+                reason = minimap2_error(ret.returncode, log_fp.read())
+            WriteLog("Error", "Minimap2 failed for sample %s: %s. Its log: %s" % (sample, reason, log_mapping_path))
+            rv = False
 
-    return idx == len(mapping_list)
+    return rv
 
 ###################
 def step3_Annotation():
@@ -376,7 +367,7 @@ def step3_Annotation():
         WriteLog("INFO", f"{idx} / {len(sampleorder)} Annotation...")
         try:
             lineages, outcomes, results, skipped = classify_paf(
-                info['paf'], accession_taxa, options.residuemaches, options.blocklength,
+                info['paf'], accession_taxa, options.residuematches, options.blocklength,
             )
         except OSError as error:
             WriteLog("Error", f"Could not process {sample}: {error}")
@@ -488,113 +479,51 @@ def build_grouplines():
     return grouplines
 
 ###################
-def load_sample_data(sample_files):
-    SAMPLEDATA = {}
-    all_taxa = set()
-    for samplename, outfile in sample_files.items():
-        SAMPLEDATA[samplename] = {}
-        with open(outfile, "r", encoding="utf-8") as fp:
-            for line in fp:
-                parts = line.strip().split()
-                if len(parts) >= 2:
-                    SAMPLEDATA[samplename][parts[0]] = parts[1]
-                    all_taxa.add(parts[0])
-
-    return SAMPLEDATA, sorted(all_taxa)
-
-###################
-def Make_Merged_Sample_type(sample_files, outfilename, krona_filename):
-    SAMPLEDATA, taxa = load_sample_data(sample_files)
-    grouplines = build_grouplines()
-
-    with open(outfilename, "w", encoding="utf-8") as fpout, open(krona_filename, "w", encoding="utf-8") as fpkrona:
-        fpout.write("\t".join(['#Name'] + sampleorder) + "\n")
-        fpkrona.write("\t".join(sampleorder + ['taxonomy']) + "\n")
-        for gl in grouplines:
-            fpout.write(gl)
-        for kind in taxa:
-            counts = [SAMPLEDATA[sample].get(kind, '0') for sample in sampleorder]
-            fpout.write("\t".join([kind] + counts) + "\n")
-            fpkrona.write("\t".join(counts + [kind]) + "\n")
-
-###################
-def Make_Merged_Sample_type1(sample_files, outfilename):
-    SAMPLEDATA, taxa = load_sample_data(sample_files)
-    grouplines = build_grouplines()
-
-    with open(outfilename, "w", encoding="utf-8") as fpout:
-        fpout.write("\t".join(['#Name'] + sampleorder) + "\n")
-        for gl in grouplines:
-            fpout.write(gl)
-        for kind in taxa:
-            row = [kind] + [SAMPLEDATA.get(s, {}).get(kind, '0') for s in sampleorder]
-            fpout.write("\t".join(row) + "\n")
+def table_rows(sample_counts):
+    """Yield each taxon of the samples and its reads in every sample, sorted by the taxon."""
+    for taxon in sorted(set().union(*sample_counts)):
+        yield taxon, [str(counts[taxon]) for counts in sample_counts]
 
 ###################
 def step4_Makeoutfile():
     infolder = "%s/%s"%(options.outputfolder, ProcessStep[3])
     outfolder = "%s/%s"%(options.outputfolder, ProcessStep[4])
-    SEP = ';'
-    
-    sample_files = {}
-    ranked_sample_files = {}
 
-    for sample, sampleinfo in filepersample.items():
-        classification_path = "%s/%s.txt" % (infolder, os.path.basename(sample))
-        outfile_path = "%s/%s_out.txt" % (outfolder, os.path.basename(sample))
-        outfile_levelremove_path = "%s/%s_out_removelevel.txt" % (outfolder, os.path.basename(sample))
-
-        WDATA = {}
-        WDATA_remove = {}
-
-        with open(classification_path, "r", encoding="utf-8") as fp:
+    species, all_ranks = [], [] # one Counter per sample: reads per species, and per taxon at every rank
+    for sample in sampleorder:
+        species.append(Counter())
+        all_ranks.append(Counter())
+        with open("%s/%s.txt" % (infolder, os.path.basename(sample)), encoding="utf-8") as fp:
             for line in fp:
-                *taxa_fields, count = line.rstrip("\n").split("\t")
-                count = int(count)
-                new_line_temp = ["%s__%s" % (rank[0], name) for rank, name in zip(ranks, taxa_fields)]
-
-                tempstr = SEP.join(new_line_temp)
-                WDATA[tempstr] = WDATA.get(tempstr, 0) + count
-
-                for i in range(1, len(new_line_temp) + 1):
-                    t2 = SEP.join(new_line_temp[:i])
-                    WDATA_remove[t2] = WDATA_remove.get(t2, 0) + count
-
-        with open(outfile_path, "w", encoding="utf-8") as fp:
-            for k, v in WDATA.items():
-                fp.write("%s %s\n" % (k, round(v)))
-        with open(outfile_levelremove_path, "w", encoding="utf-8") as fp:
-            for k, v in WDATA_remove.items():
-                fp.write("%s %s\n" % (k, round(v)))
-
-        sample_files[sample] = outfile_path
-        ranked_sample_files[sample] = outfile_levelremove_path
+                *names, count = line.rstrip("\n").split("\t")
+                lineage = ["%s__%s" % (rank[0], name) for rank, name in zip(ranks, names)]
+                species[-1][";".join(lineage)] += int(count)
+                for i in range(1, len(lineage) + 1):
+                    all_ranks[-1][";".join(lineage[:i])] += int(count)
 
     merged_file = "%s/OUTPUT_std.txt" % outfolder
-    merged_type2 = "%s/OUTPUT_std_type2.txt" % outfolder
-    Make_Merged_Sample_type(sample_files, merged_file, merged_type2)
-    WriteLog("INFO", "Created feature table (standard version) : %s" % merged_file)
-
     merged_mpa = "%s/OUTPUT_mpa.txt" % outfolder
-    Make_Merged_Sample_type1(ranked_sample_files, merged_mpa)
+    for path, sample_counts in ((merged_file, species), (merged_mpa, all_ranks)):
+        with open(path, "w", encoding="utf-8") as fp:
+            fp.write("\t".join(['#Name'] + sampleorder) + "\n")
+            fp.writelines(build_grouplines())
+            for taxon, counts in table_rows(sample_counts):
+                fp.write("\t".join([taxon] + counts) + "\n")
+
+    merged_type2 = "%s/OUTPUT_std_type2.txt" % outfolder
+    with open(merged_type2, "w", encoding="utf-8") as fp:
+        fp.write("\t".join(sampleorder + ['taxonomy']) + "\n")
+        for taxon, counts in table_rows(species):
+            fp.write("\t".join(counts + [taxon]) + "\n")
+
+    WriteLog("INFO", "Created feature table (standard version) : %s" % merged_file)
     WriteLog("INFO", "                      (MetaPhlAn version): %s" % merged_mpa)
-
     WriteLog("INFO", "                      (for Krona plot)   : %s" % merged_type2)
-
-    for rfile in [*sample_files.values(), *ranked_sample_files.values()]:
-        if os.path.isfile(rfile):
-            os.unlink(rfile)
-
     return True
 
 ###################
 def make_krona_plots(table_path, outfolder):
-    importer = which("ktImportText")
-    if importer is None:
-        WriteLog("Warning", "KronaTools (ktImportText) not found in $PATH. "
-                 "Install with: mamba install -c conda-forge -c bioconda krona")
-        return
-    importer = os.path.abspath(importer)
+    importer = os.path.abspath(which("ktImportText"))
 
     with open(table_path, "r", encoding="utf-8") as table:
         samples = table.readline().rstrip("\n").split("\t")[:-1]
@@ -647,7 +576,7 @@ def make_report():
     if len(set(names)) < len(names):  # e.g. BC01.fastq and BC01.fq in one run
         names = [os.path.basename(sample) for sample in sampleorder]
 
-    parameters = [("Minimum number of residue matches (-m)", f"{options.residuemaches} bp"),
+    parameters = [("Minimum number of residue matches (-m)", f"{options.residuematches} bp"),
                   ("Minimum alignment block length (-b)", f"{options.blocklength} bp")]
     if 'minimap2' in report_data:
         parameters += [("minimap2 preset (-x)", options.preset),
@@ -685,43 +614,18 @@ def make_report():
 
 ###################
 def Proceeding(step):
-    if( step == 1):
-        WriteLog("INFO","[STEP 1] %s"%(ProcessStep[step]) )
-        MakeFolder(step,False)
-        return step1_Rawdata()
-
-    elif( step == 2 ):
-        exemapping = sum(
-            1 for si in filepersample.values()
-            if si[0]['format'] in ['FASTQ', 'FASTA']
-        )
-        if exemapping:
-            WriteLog("INFO", "[STEP 2] %s" % ProcessStep[step])
-            MakeFolder(step)
-            return step2_Mapping(exemapping)
-        else:
-            WriteLog("INFO", "[STEP 2] %s skipping..." % ProcessStep[step])
+    """Run one step and return whether it succeeded."""
+    if step == 2 and not samples_to_map():
+        WriteLog("INFO", "[STEP 2] %s skipping..." % ProcessStep[step])
         return True
-    
-    elif( step == 3 ):
-        WriteLog("INFO","[STEP 3] %s"%(ProcessStep[step]) )
-        MakeFolder(step)
-        return step3_Annotation()
 
-    elif( step == 4 ):
-        WriteLog("INFO","[STEP 4] %s"%(ProcessStep[step]) )
-        MakeFolder(step)
-        return step4_Makeoutfile()
-
-    elif( step == 5 ):
-        WriteLog("INFO","[STEP 5] %s"%(ProcessStep[step]) )
-        MakeFolder(step)
-        return step5_graph() 
-
-    return False
+    WriteLog("INFO", "[STEP %d] %s" % (step, ProcessStep[step]))
+    if step > 1: # the first step writes no files
+        os.mkdir("%s/%s" % (options.outputfolder, ProcessStep[step]))
+    return (step1_Rawdata, step2_Mapping, step3_Annotation, step4_Makeoutfile, step5_graph)[step - 1]()
 
 ###################
-def Main(l_options,l_args, l_command):
+def Main(l_options, l_args, l_command):
     global options, args, fplog, mycommand
 
     start = time.time()
@@ -736,25 +640,20 @@ def Main(l_options,l_args, l_command):
                  "Counts are NOT normalized, because the operon numbers in the MIrROR database "
                  "are not reliable copy numbers. This option will be removed in v1.3.")
 
-    if not all([ConfirmInput_main(), check_samples(), check_mapping()]): # a list, to show all problems at once
+    if not all([ConfirmInput_main(), check_samples(), check_mapping(), check_krona()]): # a list, to show all problems at once
         WriteLog("Error", "The analysis was not started. Correct the problem above and run MIrROR again")
         sys.exit(1)
 
     os.mkdir(options.outputfolder)
-    fplogfile = MakeLogfile()
+    fplogfile = "%s/%s.log" % (options.outputfolder, os.path.basename(options.outputfolder))
     checks = fplog.getvalue()
     fplog = open(fplogfile, "w", encoding="utf-8", buffering=1) # line by line, so that it can be followed
     fplog.write(checks)
 
     WriteLog("INFO",'MIrROR analysis Start')
-    CurrentProcess = {1:'Input QC',2:'Read Mapping',3:'Taxonomic Classification',4:'Feature Table Construction'}
-
-    if( options.krona ):
-        CurrentProcess[5] = 'Visualization'
-
-    for step, foldname in CurrentProcess.items():
-        if( not Proceeding(step) ):
-            WriteLog("Error","Error occurred during step %s"%(foldname))
+    for step in ProcessStep if options.krona else (1, 2, 3, 4):
+        if not Proceeding(step):
+            WriteLog("Error", "Error occurred during step %s" % ProcessStep[step])
             fplog.close()
             sys.exit(1)
     make_report()

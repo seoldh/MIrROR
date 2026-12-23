@@ -46,8 +46,9 @@ R02_CUT = """MIrROR release 02, cut to the primers {}
   Species   : {} (bacteria and archaea)
   Taxonomy  : GTDB R220
   Citation  : Lee J et al. (2026), https://doi.org/10.1038/s41597-026-06729-y"""
-USE_INDEX = "Use it with: MIrROR.py -d {folder} INPUTFILE"
+USE_INDEX = "Use it with: MIrROR -d {folder} INPUTFILE"
 CUT_FASTA = "Next, cut the sequences to your primers and build the index. The README describes how"
+NO_MINIMAP2 = "'minimap2' not found in $PATH. Install with: mamba install -c conda-forge -c bioconda minimap2"
 
 DOWNLOADS = {"r02-" + primers: (R02_CUT.format(primers, sequences, species),
                                 (R02_TABLE, (f"{GITHUB}db-r02/MIrROR_r02_{primers}.fa.gz", size, md5)), USE_INDEX)
@@ -255,7 +256,7 @@ def build_index(sequences, index, log):
 
 
 def download_hint(folder, release="r02"):
-    command = f"MIrROR.py -d {shlex.quote(folder)} --download-db "
+    command = f"MIrROR -d {shlex.quote(folder)} --download-db "
     if release == "r02":
         return "To download release 02, cut to your primers, run one of:" + "".join(
             f"\n  {command}r02-{primers}" for primers in CUT_R02)
@@ -274,8 +275,7 @@ def download_database(name, folder, log=print):
         raise DownloadError(f"There is already another index of {release}: {min(others)}. "
                             "Use a separate directory for each database")
     if build and shutil.which("minimap2") is None:
-        raise DownloadError("'minimap2' not found in $PATH. It is needed to build the index. "
-                            "Install with: mamba install -c conda-forge -c bioconda minimap2")
+        raise DownloadError("The index of this database is built with minimap2. " + NO_MINIMAP2)
     os.makedirs(folder, exist_ok=True)
     download_files(files, folder, log, INDEX_SIZE if build else 0)
     if build:
