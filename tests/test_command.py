@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from lib.download import DOWNLOADS
+from mirror_rrna.download import DOWNLOADS
 
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -3,13 +3,14 @@ from collections import Counter
 from shutil import which
 from tempfile import TemporaryDirectory
 
-from lib.download import DOWNLOADS, NO_MINIMAP2, download_hint
-from lib.read_statistics import (ASSIGNED, QC_FAILED, SUSPECTED_CHIMERIC, UNMAPPED,
+from mirror_rrna import __version__
+from mirror_rrna.download import DOWNLOADS, NO_MINIMAP2, download_hint
+from mirror_rrna.read_statistics import (ASSIGNED, QC_FAILED, SUSPECTED_CHIMERIC, UNMAPPED,
                                  ReadStatistics, classify_paf, scan_input, write_read_statistics)
-from lib.report import length_histograms, read_table, write_report
+from mirror_rrna.report import length_histograms, read_table, write_report
 
-MYVERSION = 'MIrROR v1.2.1'
-BUILDDATE = '2026-12-23'
+MYVERSION = 'MIrROR v' + __version__
+BUILDDATE = '2026-12-28'
 MYBUILT = "Built on %s" % (datetime.datetime.strptime(BUILDDATE,'%Y-%m-%d').strftime('%b %d %Y'))
 DB_RELEASE = '' #e.g. 'r01', 'r02' - derived from MIrROR_DB_rXX.tsv filename
 options = ''

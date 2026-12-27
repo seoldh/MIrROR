@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from lib import download
+from mirror_rrna import download
 
 
 ROOT = Path(__file__).resolve().parents[1]

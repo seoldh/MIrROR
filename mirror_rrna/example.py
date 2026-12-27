@@ -8,9 +8,9 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from lib.LibMIrROR import Main, WriteLog
-from lib.download import NO_MINIMAP2, DownloadError, build_index
-from lib.report import read_table
+from mirror_rrna.LibMIrROR import Main, WriteLog
+from mirror_rrna.download import NO_MINIMAP2, DownloadError, build_index
+from mirror_rrna.report import read_table
 
 EXAMPLE = Path(__file__).with_name("example_data")
 ASSIGNED_READS = 87  # in the three samples together

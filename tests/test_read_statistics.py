@@ -13,9 +13,9 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-from lib.read_statistics import (ASSIGNED, FAILED_B, FAILED_BOTH, FAILED_M, QC_FAILED, QC_PASS_UNASSIGNED,
+from mirror_rrna.read_statistics import (ASSIGNED, FAILED_B, FAILED_BOTH, FAILED_M, QC_FAILED, QC_PASS_UNASSIGNED,
                                  SUSPECTED_CHIMERIC, ReadStatistics, add_species, judge_read, scan_input)
-from lib.report import length_histograms
+from mirror_rrna.report import length_histograms
 
 
 ROOT = Path(__file__).resolve().parents[1]
