@@ -8,49 +8,41 @@ With the advancement of long-read sequencing technologies, the field of metataxo
 
 ## 📢 What's new in v1.2
 
-- **HTML report:** charts and tables of every run in one file
-- **Read statistics:** unmapped, QC-failed, suspected chimeric and assigned reads per sample and group
-- **Installation check:** `--test` analyzes a small example, without a database
-- **Database download:** one command (`--download-db`)
-- **Release 02 cut to your primers:** maps 1.6–3.5 times faster than full length, with about half the memory
+- **Installation:** MIrROR is now on [Bioconda](https://anaconda.org/bioconda/mirror-rrna)
+- **HTML report:** charts, tables and read statistics of every run in one file
+- **Database download:** one command (`--download-db`), with release 02 cut to your primers
 - **Suspected chimeric reads:** set aside in a separate file
 - **Read counts:** each read is counted once, so abundances can differ slightly from v1.1
-- **Saved reads:** unmapped, QC-failed or assigned reads in separate files (`--save-reads`)
-- **Folders as input:** for example, the barcode folders of MinKNOW
-- **Shorter command:** `MIrROR` (`MIrROR.py` still works)
-- **`-n` is deprecated:** no effect, will be removed in v1.3
-- **`-S` and `-V` are removed:** stacked bar plots are now in the HTML report
+- **Changed options:** `-S` and `-V` are removed, and `-n` no longer has an effect
+
+All changes are listed in the [release notes](https://github.com/seoldh/MIrROR/releases).
 
 ## 📢 Database Update: MIrROR release 02 (2026)
 
-The **MIrROR release 02** database has been published in *Scientific Data*.
-- Built from **1,690,470 genomes** (1,674,514 bacterial + 15,956 archaeal) from NCBI
-- Final curated dataset: **476,579 sequences**, **249,907 genomes**, **29,051 species**
-- **Archaeal genomes included** for the first time
-- Taxonomic reclassification using **GTDB R220**
+**MIrROR release 02** is built from 1,690,470 NCBI genomes and includes archaea for the first time.
 
 ---
 
 ## Quick Start
 
 ```bash
-# Install (conda works the same way)
-mamba create -n MIrROR -c conda-forge -c bioconda python minimap2
+# Install
+mamba create -n MIrROR -c conda-forge -c bioconda mirror-rrna
 mamba activate MIrROR
-git clone https://github.com/seoldh/MIrROR.git
-cd MIrROR
 
-# Check the installation with a small example (a few seconds)
-./MIrROR --test
+# Check the installation with a small example
+MIrROR --test
 
 # Download release 02, cut to the primers of the sample data
-./MIrROR -d DBDIR --download-db r02-27F-2241R
+MIrROR -d DBDIR --download-db r02-27F-2241R
 
-# Analyze a sample (about 15 minutes with 4 threads, faster with more: -t 16)
-./MIrROR -d DBDIR -o result_BC01 sample_data/BC01.fastq
+# Download a sample (32 MB) and analyze it (about 15 minutes with 4 threads, faster with more: -t 16)
+curl -LO https://raw.githubusercontent.com/seoldh/MIrROR/main/sample_data/BC01.fastq
+MIrROR -d DBDIR -o result_BC01 BC01.fastq
 ```
 
 Then open `result_BC01/MIrROR_report.html` in a web browser. For your own data, [choose the database for your primers](#choose-the-database-for-your-primers).
+
 
 ---
 
@@ -61,9 +53,11 @@ Then open `result_BC01/MIrROR_report.html` in a web browser. For your own data, 
 | r01 ([Seol et al. 2022](https://doi.org/10.1128/spectrum.02017-21)) | 97,781 | 43,653 | 9,485 | GTDB R89 | 27F–2241R | [GitHub](https://github.com/seoldh/MIrROR/releases/tag/db-r01) |
 | **r02** (recommended, [Lee et al. 2026](https://doi.org/10.1038/s41597-026-06729-y)) | **476,579** | **249,907** | **29,051** | **GTDB R220** | full-length 16S-ITS-23S | [GitHub](https://github.com/seoldh/MIrROR/releases/tag/db-r02) (cut to primers), [Zenodo](https://doi.org/10.5281/zenodo.17639192) (full-length) |
 
+A new database release is planned. Questions and requests are welcome as an [issue](https://github.com/seoldh/MIrROR/issues).
+
 ### Choose the database for your primers
 
-⚠️ **Since release 02, the sequences run from the start of the 16S to the end of the 23S rRNA gene (without 5S), so they have to be cut to the region between your primers.** Versions for three primer sets are ready to download:
+⚠️ **Since release 02, the sequences run from the start of the 16S to the end of the 23S rRNA gene, so they have to be cut to the region between your primers.** Versions for three primer sets are ready to download:
 
 | Primer set | Forward primer | Reverse primer | Target | `--download-db` |
 |------------|----------------|----------------|--------|-----------------|
@@ -74,7 +68,7 @@ Then open `result_BC01/MIrROR_report.html` in a web browser. For your own data, 
 Sets #4 and #5 are recommended based on the *in silico* analysis in Lee et al. (2026): #4 has the best archaeal coverage (75.78%) and #5 the highest bacterial coverage (98.81%). 27F–2241R was used in release 01 studies. No primer set amplifies all taxa equally well, so check the coverage of your taxa of interest with the [MIrROR Primer Checker](https://github.com/jisoll/MirrorPrimerChecker) before you plan an experiment.
 
 ```bash
-./MIrROR -d DBDIR --download-db r02-341F-2241R
+MIrROR -d DBDIR --download-db r02-341F-2241R
 ```
 
 The download is up to 140 MB. Building the index takes about 1 minute, 5 GB of memory and 2.3 GB of disk space. If the download stops, run the command again to continue it. Use a separate directory for each database.
@@ -85,9 +79,12 @@ Release 01 does not have to be cut, because it contains only the region 27F–22
 
 For other primers, cut the full-length sequences yourself with [QIIME 2](https://qiime2.org) 2026.7 or later. The three versions above were made in the same way. After the download (2.4 GB), this takes about 35 minutes, 6 GB of memory and 10 GB of disk space.
 
+<details>
+<summary>Show the commands</summary>
+
 ```bash
 # 1. Download the full-length sequences and the taxonomy table
-./MIrROR -d DBDIR --download-db r02-fasta
+MIrROR -d DBDIR --download-db r02-fasta
 
 # 2. Import the sequences and their species names into QIIME 2
 awk -F'|' '/^>/ {print substr($0, 2) "\t" $4}' DBDIR/MIrROR_r02.fa > species.tsv
@@ -117,21 +114,20 @@ qiime rescript dereplicate \
   --o-dereplicated-sequences unique.qza \
   --o-dereplicated-taxa unique_species.qza
 
-# 5. Export the sequences and build the index (minimap2 is in the environment MIrROR)
+# 5. Export the sequences and build the index
 qiime tools export --input-path unique.qza --output-path unique
 minimap2 -d DBDIR/MIrROR_r02_341F-2241R.mmi unique/dna-sequences.fasta
 ```
 
 For 27F–2241R, we cut only behind 2241R (`--p-f-primer N`), because release 02 begins just a few bases before the 27F site.
 
+</details>
+
 ---
 
 ## Dependencies
-| Dependency | Purpose | Install |
-|------------|---------|---------|
-| Python 3.7 or later | Core workflow, including read statistics and the HTML report | `mamba install -c conda-forge python` |
-| [Minimap2](https://github.com/lh3/minimap2) | Read mapping for FASTA/FASTQ and building the database index | `mamba install -c conda-forge -c bioconda minimap2` |
-| [KronaTools](https://github.com/marbl/Krona) | Optional Krona plots (`-K`) | `mamba install -c conda-forge -c bioconda krona` |
+
+Python 3.7 or later, [Minimap2](https://github.com/lh3/minimap2) and [KronaTools](https://github.com/marbl/Krona) (for `-K`) are installed together with MIrROR.
 
 ## Usage
 ```
@@ -188,12 +184,12 @@ Others:
 MIrROR accepts FASTA and FASTQ files (also `.gz`), PAF files, folders and sample lists. A folder counts as one sample, so you can use the barcode folders of MinKNOW:
 
 ```bash
-./MIrROR -d DBDIR fastq_pass/barcode*
+MIrROR -d DBDIR fastq_pass/barcode*
 ```
 
-16S-ITS-23S rRNA operon reads are usually longer than 3,500 bp. Reads shorter than 3,000 bp rarely pass the default thresholds, so remove them first, for example with chopper or NanoFilt.
+16S-ITS-23S rRNA operon reads are usually longer than 3,500 bp. Reads shorter than 3,000 bp rarely pass the default thresholds, so remove them first, for example with [chopper](https://github.com/wdecoster/chopper) or [fastplong](https://github.com/OpenGene/fastpLong).
 
-PAF files are not mapped again. They need only Python and the taxonomy table of the release that they were mapped to (release 02 for the files in `sample_data`).
+PAF files are not mapped again. They need only Python and the taxonomy table of the release that they were mapped to (release 02 for the files in [`sample_data`](sample_data)).
 
 **Sample list** (tab-delimited or CSV). The first column is a file or a folder, relative to the list. The other columns are your groups and are optional:
 ```
@@ -215,16 +211,14 @@ BC04.paf       Sick        non-smoker
 | `FeatureTable/OUTPUT_std_type2.txt` | abundance table (for Krona) |
 | `Classification/SAMPLE.txt` | per-sample classification |
 | `ReadMapping/SAMPLE_minimap.paf` | minimap2 alignment |
-| `Reads/SAMPLE_suspected_chimeric.fastq` | suspected chimeric reads |
+| `Reads/SAMPLE_suspected_chimeric.fastq` | suspected chimeric reads, always saved |
 | `Reads/SAMPLE_unmapped.fastq`, `SAMPLE_qc_failed.fastq`, `SAMPLE_assigned.fastq` | reads with these outcomes, only with `--save-reads` |
 | `Visualization/krona/SAMPLE.html` | interactive Krona chart (`-K`) |
 | `OUTDIR.log` | run log |
 
-The HTML report shows your command, including the paths. Keep this in mind when you share it.
-
 #### Read statistics
 
-Every input read has exactly one of five outcomes (in bold). Each count is followed by its percentage of `total_reads`.
+Each input read has exactly one of the five outcomes in bold, so these five counts add up to `total_reads`.
 
 | Column | Meaning |
 |--------|---------|
@@ -235,18 +229,18 @@ Every input read has exactly one of five outcomes (in bold). Each count is follo
 | **`suspected_chimeric_reads`** | parts of the read map to different species |
 | **`qc_failed_reads`** | no alignment meets both `-m` and `-b` |
 | `qc_failed_m_only_reads`, `qc_failed_b_only_reads`, `qc_failed_both_reads` | QC-failed reads, split by the reason: the longest alignment has too few residue matches (`-m`), is too short (`-b`), or both |
-| **`qc_pass_unassigned_reads`** | an alignment meets both thresholds, but its target is missing from the taxonomy table |
+| **`qc_pass_unassigned_reads`** | an alignment meets both thresholds, but its target is missing from the taxonomy table (should be 0; otherwise, the index and the table do not match) |
 | **`assigned_reads`** | taxonomically assigned and counted in the feature tables |
 
 PAF files contain neither unmapped reads nor sequences. For them, `total_reads`, `unmapped_reads`, the read lengths and all percentages are `NA`, and no reads can be saved.
 
 #### Suspected chimeric reads
 
-A read is set aside when two or more parts of it, each aligned over at least 500 bp, map to different species. It is not counted in the feature tables, but saved to `Reads/` so that you can re-evaluate it. A chimera of closely related species can align as a single piece and is then not detected.
+A read is set aside when two or more parts of it, each aligned over at least 500 bp, map to different species. It is not counted in the feature tables, but always saved to `Reads/`, even without `--save-reads`, so that you can re-evaluate it. A chimera of closely related species can align as a single piece and is then not detected.
 
 #### Saved reads
 
-`--save-reads unmapped,qc_failed,assigned` saves the reads with one or more of these outcomes. The header of each assigned read ends with `species=NAME`, so you can extract all reads of one species, for example with [SeqKit](https://bioinf.shenwei.me/seqkit/):
+By default, only suspected chimeric reads are saved. `--save-reads unmapped,qc_failed,assigned` also saves the reads with one or more of these outcomes. The header of each assigned read ends with `species=NAME`, so you can extract all reads of one species, for example with [SeqKit](https://bioinf.shenwei.me/seqkit/):
 
 ```bash
 seqkit grep -n -r -p 'species=Bacteroides_fragilis$' Reads/*_assigned.fastq > Bacteroides_fragilis.fastq
